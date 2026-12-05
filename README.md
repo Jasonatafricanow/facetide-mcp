@@ -1,8 +1,29 @@
 # Facetide
 
+[![CI](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-%E2%89%A53.11-3776AB?logo=python&logoColor=white)
+![Version](https://img.shields.io/badge/version-0.5.1-555)
+![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
+
 **Agent-native personal life observation and reflection, implemented as a local-first MCP server.**
 
+<p align="center"><img src="docs/images/workbench-overview.png" alt="Facetide workbench overview: a seven-domain life wheel left unscored until the user rates it, beside the two central axes" width="860"></p>
+<p align="center"><sub>Workbench overview (<code>facetide-web</code>) on a fresh database: no domain is scored until the user rates it with evidence.</sub></p>
+
 Facetide does not calculate a happiness score, replace your memory system, or require daily check-ins. It organizes existing evidence for periodic reflection; only the user decides whether a domain is satisfying, what counts as enough, and whether a goal is worth continuing.
+
+- **The model drafts, only the user scores.** An agent stages exactly seven sourced domain observations plus two narrative axes; ratings are frozen only after the user confirms them against that exact draft.
+- **Three MCP tools, not fifteen.** `facetide_context`, `facetide_draft`, `facetide_confirm` cover the whole review loop; the old tool set stays behind a legacy flag for migration.
+- **Local and inspectable.** One SQLite file shared by the MCP server and a four-view web workbench, with immutable history.
+
+~~~sh
+python -m pip install -e .
+facetide-mcp      # MCP server over stdio
+facetide-web      # workbench at http://127.0.0.1:8765
+~~~
+
+---
 
 ## Current version: 0.5.1 — Compact MCP tool discovery
 
@@ -74,28 +95,6 @@ Existing `facetide_compile_batch` and `facetide_compile_state_report`
 are retained for backward compatibility, **not the recommended Agent workflow**.
 Their semantic pipeline should not be required in a normal Facetide integration.
 
-## Legacy experimental longitudinal state synthesis
-
-The optional host Agent can now compile a **whole-period state** after source classification. Use `facetide_get_state_context` to obtain cited domain evidence, a prior state baseline, goals and a source-sensitive context token. The Agent then calls `facetide_compile_state_report` with exactly seven domain states and two unscored narrative axes. Each domain can distinguish observed/partial/unobserved evidence, current condition, cautious direction of change, reason, confidence, goal strain, cross-domain tradeoffs and one targeted follow-up question. Without a verified prior baseline, the service rejects invented improvement/decline/stability claims.
-
-State reports are **append-only model proposals**, not user evaluation; their cited sources are rechecked at read time and stale reports are explicitly flagged. The browser review now displays these higher-level state summaries above individual evidence, while satisfaction ratings remain user-only. For details, see [Longitudinal State Contract](docs/longitudinal-state.md).
-
-## Legacy optional semantic compilation
-
-Requires `FACETIDE_TOOL_PROFILE=legacy`. See [Semantic Assembly](docs/semantic-assembly.md) for the source-backed cross-domain compilation loop. Connect the MCP server to an existing conversational Agent and explicitly request the legacy compilation workflow. The default reflection prompt uses the three-tool handoff. In legacy mode the host Agent calls `facetide_get_compilation_batch`, interprets each item semantically (including irrelevant ones), calls `facetide_compile_batch`, and then queries `facetide_prepare_review`. This creates seven populated evidence cards and two editable, cited narrative axes. **Users only need to assess their own satisfaction scores and final judgment.**
-
-The compiler is a rebuildable materialized projection with source hash validation. It never changes canonical MR-Mem, never promotes agent-generated narratives into user statements, and never auto-scores. The local Web UI alone cannot semantically compile records: the host Agent must trigger the MCP workflow.
-
-### Legacy host source bridge (opt-in)
-
-For the legacy bridge tool, enable `FACETIDE_TOOL_PROFILE=legacy` and configure an explicit allowlist. The default handoff instead accepts host-supplied evidence directly in `facetide_draft`:
-
-~~~sh
-export FACETIDE_BRIDGE_ALLOWED_SOURCES=calendar,github
-~~~
-
-A host Agent can query these other MCP providers and forward **only a compact observation with a real original provider record ID, occurred/known times, and optional domain tags** to `facetide_publish_source_bundle`. The bridge stores revisable source-referenced projections, not full provider data. It is disabled by default. **The host-attested observations are not independently verified by Facetide**, and revisions/deletions must be republished by the host. Do not send full transcripts, clinical records, credentials, or secrets.
-
 ## MVP status
 
 - Seven life domains with optional **user-owned 0–10 ratings** (half points allowed).
@@ -145,23 +144,6 @@ Example MCP host configuration (replace the executable path for your environment
 ~~~
 
 The evidence file environment variable is optional. Without it, Facetide still supports scores, goals, and manual review notes. The database defaults to \`~/.local/share/facetide/facetide.sqlite3\` (or the platform's \`XDG_DATA_HOME\`).
-
-## Legacy tool reference
-
-The following compatibility tools require `FACETIDE_TOOL_PROFILE=legacy`; they are not the default workflow.
-
-| MCP tool | Operation |
-| --- | --- |
-| \`facetide_get_snapshot\` | Seven domains, latest ratings, goals and status |
-| \`facetide_publish_source_bundle\` | Optional host-bridged source projections from allowed providers |
-| \`facetide_get_compilation_batch\` | Read bounded multi-source records for host Agent classification |
-| \`facetide_compile_batch\` | Persist source-verified provisional 7+2 mappings and narrative proposals |
-| \`facetide_prepare_review\` | Time-bounded evidence + previous snapshot + candidate changes |
-| \`facetide_upsert_goal\` | Create/replace a user-approved goal, checking version on edits |
-| \`facetide_save_review\` | Freeze a user-approved review with source refs |
-| \`facetide_get_history\` | Review history and optional domain filter |
-
-Input dates are inclusive \`YYYY-MM-DD\`. Omit unscored domains rather than guessing a value. Every write requires \`user_confirmed=true\` and actual user approval in the calling Agent. The flag is an application contract, not proof of consent.
 
 ## First review (default profile)
 
@@ -216,6 +198,45 @@ the latest and previous user-confirmed reviews, the seven domain scores (null wh
 reflection axes and current goals. It needs a configured service token (`FACETIDE_SUMMARY_TOKEN`),
 has no write path and never returns drafts, notes, evidence refs, conversation, nutrition or clinical
 data. Contract: [`docs/summary-v1.md`](docs/summary-v1.md).
+
+## Legacy experimental longitudinal state synthesis
+
+The optional host Agent can now compile a **whole-period state** after source classification. Use `facetide_get_state_context` to obtain cited domain evidence, a prior state baseline, goals and a source-sensitive context token. The Agent then calls `facetide_compile_state_report` with exactly seven domain states and two unscored narrative axes. Each domain can distinguish observed/partial/unobserved evidence, current condition, cautious direction of change, reason, confidence, goal strain, cross-domain tradeoffs and one targeted follow-up question. Without a verified prior baseline, the service rejects invented improvement/decline/stability claims.
+
+State reports are **append-only model proposals**, not user evaluation; their cited sources are rechecked at read time and stale reports are explicitly flagged. The browser review now displays these higher-level state summaries above individual evidence, while satisfaction ratings remain user-only. For details, see [Longitudinal State Contract](docs/longitudinal-state.md).
+
+## Legacy optional semantic compilation
+
+Requires `FACETIDE_TOOL_PROFILE=legacy`. See [Semantic Assembly](docs/semantic-assembly.md) for the source-backed cross-domain compilation loop. Connect the MCP server to an existing conversational Agent and explicitly request the legacy compilation workflow. The default reflection prompt uses the three-tool handoff. In legacy mode the host Agent calls `facetide_get_compilation_batch`, interprets each item semantically (including irrelevant ones), calls `facetide_compile_batch`, and then queries `facetide_prepare_review`. This creates seven populated evidence cards and two editable, cited narrative axes. **Users only need to assess their own satisfaction scores and final judgment.**
+
+The compiler is a rebuildable materialized projection with source hash validation. It never changes canonical MR-Mem, never promotes agent-generated narratives into user statements, and never auto-scores. The local Web UI alone cannot semantically compile records: the host Agent must trigger the MCP workflow.
+
+### Legacy host source bridge (opt-in)
+
+For the legacy bridge tool, enable `FACETIDE_TOOL_PROFILE=legacy` and configure an explicit allowlist. The default handoff instead accepts host-supplied evidence directly in `facetide_draft`:
+
+~~~sh
+export FACETIDE_BRIDGE_ALLOWED_SOURCES=calendar,github
+~~~
+
+A host Agent can query these other MCP providers and forward **only a compact observation with a real original provider record ID, occurred/known times, and optional domain tags** to `facetide_publish_source_bundle`. The bridge stores revisable source-referenced projections, not full provider data. It is disabled by default. **The host-attested observations are not independently verified by Facetide**, and revisions/deletions must be republished by the host. Do not send full transcripts, clinical records, credentials, or secrets.
+
+## Legacy tool reference
+
+The following compatibility tools require `FACETIDE_TOOL_PROFILE=legacy`; they are not the default workflow.
+
+| MCP tool | Operation |
+| --- | --- |
+| \`facetide_get_snapshot\` | Seven domains, latest ratings, goals and status |
+| \`facetide_publish_source_bundle\` | Optional host-bridged source projections from allowed providers |
+| \`facetide_get_compilation_batch\` | Read bounded multi-source records for host Agent classification |
+| \`facetide_compile_batch\` | Persist source-verified provisional 7+2 mappings and narrative proposals |
+| \`facetide_prepare_review\` | Time-bounded evidence + previous snapshot + candidate changes |
+| \`facetide_upsert_goal\` | Create/replace a user-approved goal, checking version on edits |
+| \`facetide_save_review\` | Freeze a user-approved review with source refs |
+| \`facetide_get_history\` | Review history and optional domain filter |
+
+Input dates are inclusive \`YYYY-MM-DD\`. Omit unscored domains rather than guessing a value. Every write requires \`user_confirmed=true\` and actual user approval in the calling Agent. The flag is an application contract, not proof of consent.
 
 ## Tests
 
