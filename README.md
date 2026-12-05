@@ -2,6 +2,9 @@
 
 **Agent-native personal life observation and reflection, implemented as a local-first MCP server.**
 
+<p align="center"><img src="docs/images/workbench-overview.png" alt="Facetide workbench overview: a seven-domain life wheel left unscored until the user rates it, beside the two central axes" width="860"></p>
+<p align="center"><sub>Workbench overview (<code>facetide-web</code>) on a fresh database: no domain is scored until the user rates it with evidence.</sub></p>
+
 Facetide does not calculate a happiness score, replace your memory system, or require daily check-ins. It organizes existing evidence for periodic reflection; only the user decides whether a domain is satisfying, what counts as enough, and whether a goal is worth continuing.
 
 ## Current version: 0.5.1 — Compact MCP tool discovery
