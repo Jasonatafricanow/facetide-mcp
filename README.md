@@ -25,6 +25,8 @@ facetide-web      # workbench at http://127.0.0.1:8765
 
 ---
 
+One-page architecture map (module dependencies, interface contracts, pitfalls already hit): [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Current version: 0.5.1 — Compact MCP tool discovery
 
 In addition to the MCP protocol, v0.2 includes a **local four-view workbench** with a seven-sector wheel, guided period reviews, selected evidence refs, goal lifecycle editor and immutable history.
