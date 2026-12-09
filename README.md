@@ -3,7 +3,7 @@
 [![CI](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.11-3776AB?logo=python&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.5.1-555)
+![Version](https://img.shields.io/badge/version-0.6.0-555)
 ![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
 
 **Agent-native personal life observation and reflection, implemented as a local-first MCP server.**
@@ -25,7 +25,7 @@ facetide-web      # workbench at http://127.0.0.1:8765
 
 ---
 
-## Current version: 0.5.1 — Compact MCP tool discovery
+## Current version: 0.6.0 — MR-Mem v0.2 HTTP export client & packaging
 
 In addition to the MCP protocol, v0.2 includes a **local four-view workbench** with a seven-sector wheel, guided period reviews, selected evidence refs, goal lifecycle editor and immutable history.
 
@@ -38,7 +38,7 @@ facetide-web
 
 See [Product workbench and MR-Mem setup](docs/product-workbench.md). The UI and the MCP server share the same SQLite database and can run separately.
 
-**Optional native read-only MR-Mem AML adapter:** specify both `FACETIDE_MRMEM_DIR` and `FACETIDE_MRMEM_USER_ID`. It projects verified canonical memories from existing `memory.sqlite` and `aml_source.sqlite` with scoped fingerprints, no runtime migrations. Missing life-domain classification is left unclassified, not fabricated. This adapter has synthetic-contract tests but not live-production validation.
+**Optional read-only MR-Mem v0.2 export adapter:** specify `FACETIDE_MRMEM_URL`, `FACETIDE_MRMEM_USER_ID`, and bearer token `FACETIDE_MRMEM_TOKEN` (or `MR_MEM_TOKEN`; optional `FACETIDE_MRMEM_POLICY_PROFILE`, default `production_assistant`). It projects verified canonical memories via `POST /v1/export/memories` (using `mr-mem>=0.2.0`'s `MrMemClient` on Python 3.12+ when installed, or a zero-dependency stdlib HTTP client on Python 3.11+) with server-enforced multi-tenant isolation, SHA-256 provenance verification, forgotten-edge pruning, and `time_given=False -> occurred_at=null` filtering. Direct SQLite directory access (`FACETIDE_MRMEM_DIR`) has been retired. Missing life-domain classification is left unclassified, not fabricated.
 
 ## Default MCP interface: exactly three tools
 

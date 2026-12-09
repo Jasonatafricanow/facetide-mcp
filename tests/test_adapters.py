@@ -1,14 +1,167 @@
-"""Real MR-Mem AML schema read test using synthetic scoped stores."""
-from contextlib import closing
-import hashlib
-import json
-import sqlite3
-import tempfile
-import unittest
-from pathlib import Path
+"""MR-Mem v0.2 HTTP export adapter contract tests (POST /v1/export/memories)."""
+from __future__ import annotations
 
-from facetide.adapters import CompositeSource, MrMemAmlSource
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from facetide.adapters import CompositeSource, MrMemAmlSource, MrMemExportSource
+from facetide.core import LifeStore, ValidationError
 from facetide.sources import JsonlSource
+
+
+class _StubMrMemServer:
+    """Contract-faithful local stub for MR-Mem v0.2 POST /v1/export/memories."""
+
+    def __init__(
+        self,
+        memories: list[dict[str, Any]],
+        *,
+        expected_token: str | None = "secret-token",
+        status_override: int | None = None,
+        redirect_to: str | None = None,
+    ) -> None:
+        self.memories = list(memories)
+        self.expected_token = expected_token
+        self.status_override = status_override
+        self.redirect_to = redirect_to
+        self.requests: list[dict[str, Any]] = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send(self, code: int, payload: dict[str, Any], headers: dict[str, str] | None = None):
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+                body = json.loads(raw)
+                parent.requests.append(
+                    {
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body": body,
+                    }
+                )
+                if parent.redirect_to:
+                    self._send(302, {"error": "redirect"}, headers={"Location": parent.redirect_to})
+                    return
+                if parent.status_override is not None:
+                    self._send(parent.status_override, {"error": "forced error"})
+                    return
+                if parent.expected_token is not None:
+                    auth = self.headers.get("Authorization", "")
+                    if auth != f"Bearer {parent.expected_token}":
+                        self._send(401, {"error": "unauthorized"})
+                        return
+                if self.path != "/v1/export/memories":
+                    self._send(404, {"error": "not found"})
+                    return
+
+                user_id = body.get("user_id")
+                policy = self.headers.get("X-MRMem-Policy-Profile", "production_assistant")
+                active_only = body.get("active_only", True)
+                occ_from = body.get("occurred_from")
+                occ_to = body.get("occurred_to")
+                offset = int(body.get("offset", 0))
+                limit = int(body.get("limit", 50))
+
+                filtered = []
+                for m in parent.memories:
+                    if m.get("_user_id", "alice") != user_id:
+                        continue
+                    if policy == "production_assistant" and m.get("_forgotten"):
+                        continue
+                    if active_only and m.get("lifecycle") != "active":
+                        continue
+                    occ = m.get("occurred_at")
+                    if occ_from is not None or occ_to is not None:
+                        if occ is None:
+                            continue
+                        day = occ[:10]
+                        if occ_from is not None and day < occ_from[:10]:
+                            continue
+                        if occ_to is not None and day > occ_to[:10]:
+                            continue
+                    # Strip internal test markers before returning
+                    out = {k: v for k, v in m.items() if not k.startswith("_")}
+                    filtered.append(out)
+
+                filtered.sort(key=lambda item: (item["occurred_at"] is None, item["occurred_at"] or "", item["memory_id"]))
+                self._send(
+                    200,
+                    {
+                        "user_id": user_id,
+                        "as_of": "2026-11-10T00:00:00+00:00",
+                        "policy_profile": policy,
+                        "total": len(filtered),
+                        "offset": offset,
+                        "limit": limit,
+                        "data": filtered[offset : offset + limit],
+                    },
+                )
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_port
+        self.url = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _mem(
+    mid: str,
+    *,
+    user: str = "alice",
+    lifecycle: str = "active",
+    occurred_at: str | None = "2026-10-09T08:00:00+00:00",
+    known_at: str = "2026-11-01T10:00:00+00:00",
+    content: str = "I would like better sleep",
+    domains: list[str] | None = None,
+    forgotten: bool = False,
+) -> dict[str, Any]:
+    return {
+        "_user_id": user,
+        "_forgotten": forgotten,
+        "memory_id": mid,
+        "content": content,
+        "lifecycle": lifecycle,
+        "occurred_at": occurred_at,
+        "known_at": known_at,
+        "compiler_version": "v0.2",
+        "attributes": {"facetide_domains": ["health", "leisure"] if domains is None else domains},
+        "supports_memory_ids": [],
+        "contradicts_memory_ids": [],
+        "source_refs": [
+            {
+                "record_id": f"rec-{mid}",
+                "session_id": "thread-1",
+                "fingerprint": "a" * 64,
+                "occurred_at": occurred_at,
+                "time_given": occurred_at is not None,
+            }
+        ],
+        "segments": [],
+    }
 
 
 class AdapterTests(unittest.TestCase):
@@ -16,59 +169,233 @@ class AdapterTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        with closing(sqlite3.connect(self.root / "memory.sqlite")) as db, db:
-            db.execute("CREATE TABLE canonical_memory (payload TEXT NOT NULL)")
-        with closing(sqlite3.connect(self.root / "aml_source.sqlite")) as db, db:
-            db.execute("CREATE TABLE messages (record_id TEXT,user_id TEXT,session_id TEXT, "
-                       "occurred_at TEXT,time_given INTEGER,fingerprint TEXT,content TEXT)")
-        self.content = "A user said they want steadier sleep"
-        self.fingerprint = hashlib.sha256(self.content.encode()).hexdigest()
 
-    def insert(self, mid, user="alice", lifecycle="active", day="2026-10-09", valid=True):
-        with closing(sqlite3.connect(self.root / "aml_source.sqlite")) as db, db:
-            db.execute("INSERT INTO messages VALUES (?,?,?,?,?,?,?)",
-                       (mid, user, "thread-1", day, 1,
-                        self.fingerprint if valid else "f" * 64, self.content))
-        mem = {
-            "memory_id": mid, "scope": {"domain": "user", "user_id": user},
-            "lifecycle": lifecycle, "content": "I would like better sleep",
-            "committed_at": "2026-11-01T10:00:00+00:00",
-            "provenance": {"source_refs": [{
-                "source_namespace": "aml", "record_id": mid, "session_id": "thread-1",
-                "fingerprint": self.fingerprint
-            }]},
-            "attributes": [["facetide_domains", ["health", "leisure"]]]
-        }
-        with closing(sqlite3.connect(self.root / "memory.sqlite")) as db, db:
-            db.execute("INSERT INTO canonical_memory(payload) VALUES (?)", (json.dumps(mem),))
+    def test_scope_lifecycle_forgotten_and_time_given_contract(self):
+        srv = _StubMrMemServer(
+            [
+                _mem("a", user="alice", lifecycle="active", occurred_at="2026-10-09T08:00:00+00:00"),
+                _mem("b", user="bob", lifecycle="active", occurred_at="2026-10-09T08:00:00+00:00"),
+                _mem("c", user="alice", lifecycle="invalidated", occurred_at="2026-10-12T09:00:00+00:00"),
+                _mem("d", user="alice", lifecycle="active", occurred_at="2026-10-15T09:00:00+00:00", forgotten=True),
+                _mem("e", user="alice", lifecycle="active", occurred_at=None),
+            ],
+            expected_token="tok-123",
+        )
+        self.addCleanup(srv.close)
 
-    def test_scope_version_time_and_lifecycle(self):
-        self.insert("a")
-        self.insert("b", user="bob")
-        self.insert("c", lifecycle="invalidated")
-        source = MrMemAmlSource(self.root, "alice")
-        items, warnings = source.query("2026-10-01", "2026-10-31",
-                                       frozenset({"health", "leisure"}))
-        self.assertEqual(len(items), 2)
+        source = MrMemExportSource(srv.url, "alice", token="tok-123")
+        items, warnings = source.query(
+            "2026-10-01", "2026-10-31", frozenset({"health", "leisure"})
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual([x["source_ref"] for x in items], ["a", "c"])
         self.assertEqual(items[0]["known_at"], "2026-11-01T10:00:00+00:00")
         self.assertEqual(items[0]["domain_ids"], ["health", "leisure"])
         self.assertEqual(items[0]["evidence_kind"], "inference")
+        self.assertEqual(items[0]["resolution_status"], "active")
         self.assertEqual(items[1]["resolution_status"], "retracted")
+        # Verify wire headers & request body
+        self.assertEqual(len(srv.requests), 1)
+        req = srv.requests[0]
+        self.assertEqual(req["headers"].get("x-mrmem-policy-profile"), "production_assistant")
+        self.assertEqual(req["headers"].get("authorization"), "Bearer tok-123")
+        self.assertEqual(req["body"]["active_only"], False)
+        self.assertEqual(req["body"]["include_segments"], False)
+        self.assertEqual(req["body"]["occurred_from"], "2026-10-01")
+        self.assertEqual(req["body"]["occurred_to"], "2026-10-31")
+        self.assertEqual(req["body"]["limit"], 200)
+
+    def test_pagination_across_more_than_200_memories_and_cap(self):
+        # 250 memories across two pages (200 + 50)
+        mems = [
+            _mem(f"m-{i:04d}", occurred_at=f"2026-10-{(i % 28) + 1:02d}T12:00:00+00:00")
+            for i in range(250)
+        ]
+        srv = _StubMrMemServer(mems, expected_token="tok-page")
+        self.addCleanup(srv.close)
+
+        with patch.dict(os.environ, {"FACETIDE_MRMEM_TOKEN": "", "MR_MEM_TOKEN": "tok-page"}):
+            source = MrMemExportSource(srv.url, "alice")
+            items, warnings = source.query("2026-10-01", "2026-10-31", frozenset({"health"}))
+        self.assertEqual(len(items), 250)
         self.assertEqual(warnings, [])
+        self.assertEqual([r["body"]["offset"] for r in srv.requests], [0, 200])
 
-    def test_changed_native_source_excluded(self):
-        self.insert("a", valid=False)
-        items, warnings = MrMemAmlSource(self.root, "alice").query(
-            "2026-10-01", "2026-10-31", frozenset({"health"}))
-        self.assertEqual(items, [])
-        self.assertTrue(warnings)
+        # Verify max_items cap stops paging and appends warning
+        srv.requests.clear()
+        capped_src = MrMemExportSource(srv.url, "alice", token="tok-page", max_items=210)
+        capped_items, capped_warnings = capped_src.query(
+            "2026-10-01", "2026-10-31", frozenset({"health"})
+        )
+        self.assertEqual(len(capped_items), 210)
+        self.assertTrue(
+            any("MR-Mem evidence capped at 210; use a narrower period" in w for w in capped_warnings)
+        )
 
-    def test_malformed_source_does_not_break_other_adapters(self):
-        self.insert("a", valid=False)
-        src = CompositeSource([MrMemAmlSource(self.root, "alice"), JsonlSource(self.root / "missing")])
-        items, warnings = src.query("2026-10-01", "2026-10-31", frozenset({"health"}))
-        self.assertEqual(items, [])
-        self.assertGreaterEqual(len(warnings), 2)
+    def test_injected_client_defensive_null_occurred_at_filtering(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def export_memories(self, **kwargs):
+                self.calls.append(kwargs)
+                return {
+                    "user_id": kwargs["user_id"],
+                    "total": 3,
+                    "offset": 0,
+                    "limit": kwargs["limit"],
+                    "data": [
+                        _mem("no-time", occurred_at=None),
+                        _mem("out-of-range", occurred_at="2026-09-25T10:00:00+00:00"),
+                        _mem("good", occurred_at="2026-10-10T10:00:00+00:00", lifecycle="superseded"),
+                    ],
+                }
+
+        fake = FakeClient()
+        source = MrMemExportSource("https://mrmem.example.com", "alice", client=fake)
+        items, warnings = source.query("2026-10-01", "2026-10-31", frozenset({"health"}))
+        self.assertEqual(warnings, [])
+        self.assertEqual([x["source_ref"] for x in items], ["good"])
+        self.assertEqual(items[0]["resolution_status"], "retracted")
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(fake.calls[0]["policy_profile"], "production_assistant")
+
+    def test_auth_failure_and_503_degrade_gracefully_in_composite(self):
+        # Write a valid JSONL observation to prove CompositeSource still returns other sources
+        jsonl_path = self.root / "obs.jsonl"
+        jsonl_path.write_text(
+            json.dumps(
+                {
+                    "source_type": "journal",
+                    "source_ref": "j-1",
+                    "occurred_at": "2026-10-10",
+                    "domain_ids": ["health"],
+                    "evidence_kind": "user_statement",
+                    "resolution_status": "active",
+                    "summary": "Walked 40 minutes in the park",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        # 401 unauthorized
+        srv_401 = _StubMrMemServer([_mem("a")], expected_token="correct-token")
+        self.addCleanup(srv_401.close)
+        comp_401 = CompositeSource(
+            [
+                MrMemExportSource(srv_401.url, "alice", token="wrong-token"),
+                JsonlSource(jsonl_path),
+            ]
+        )
+        items_401, warnings_401 = comp_401.query("2026-10-01", "2026-10-31", frozenset({"health"}))
+        self.assertEqual([x["source_ref"] for x in items_401], ["j-1"])
+        self.assertTrue(any("MR-Mem export service unavailable" in w for w in warnings_401))
+
+        # 503 service unavailable
+        srv_503 = _StubMrMemServer([], status_override=503)
+        self.addCleanup(srv_503.close)
+        comp_503 = CompositeSource(
+            [
+                MrMemExportSource(srv_503.url, "alice", token="tok"),
+                JsonlSource(jsonl_path),
+            ]
+        )
+        items_503, warnings_503 = comp_503.query("2026-10-01", "2026-10-31", frozenset({"health"}))
+        self.assertEqual([x["source_ref"] for x in items_503], ["j-1"])
+        self.assertTrue(any("MR-Mem export service unavailable" in w for w in warnings_503))
+
+        # Redirects forbidden
+        srv_redir = _StubMrMemServer([], redirect_to="http://127.0.0.1:9999/steal")
+        self.addCleanup(srv_redir.close)
+        items_redir, warnings_redir = MrMemExportSource(srv_redir.url, "alice", token="tok").query(
+            "2026-10-01", "2026-10-31", frozenset({"health"})
+        )
+        self.assertEqual(items_redir, [])
+        self.assertTrue(any("MR-Mem export service unavailable" in w for w in warnings_redir))
+
+    def test_retired_sqlite_path_and_url_validation(self):
+        # Local directory paths rejected on both MrMemExportSource and alias MrMemAmlSource
+        for bad_target in (self.root, str(self.root), "/var/lib/mrmem"):
+            with self.subTest(target=bad_target):
+                with self.assertRaisesRegex(ValueError, "Direct MR-Mem SQLite directory access is retired"):
+                    MrMemAmlSource(bad_target, "alice")
+
+        # Public plaintext HTTP, credentials, query, fragment strictly rejected
+        for bad_url in (
+            "http://example.com:8765",
+            "http://8.8.8.8:8765",
+            "https://user:pass@mrmem.example.com",
+            "https://mrmem.example.com?foo=bar",
+            "https://mrmem.example.com#frag",
+            "http://2130706433:8765",
+        ):
+            with self.subTest(url=bad_url), self.assertRaises(ValueError):
+                MrMemExportSource(bad_url, "alice")
+
+        # Loopback, RFC1918 private, .local, container service names, and HTTPS allowed
+        for good_url in (
+            "http://127.0.0.1:8765",
+            "http://localhost:8765",
+            "http://[::1]:8765",
+            "http://10.0.0.15:8765",
+            "http://172.18.0.4:8765",
+            "http://192.168.1.50:8765",
+            "http://mrmem.local:8765",
+            "http://mr-mem-aml:8765",
+            "https://mrmem.example.com",
+        ):
+            with self.subTest(url=good_url):
+                src = MrMemExportSource(good_url, "alice")
+                self.assertEqual(src.user_id, "alice")
+
+    def test_core_env_rejects_mrmem_dir_and_partial_config(self):
+        db_path = self.root / "facetide.sqlite3"
+        with patch.dict(
+            os.environ,
+            {
+                "FACETIDE_MRMEM_DIR": "/tmp/legacy-mrmem",
+                "FACETIDE_MRMEM_URL": "",
+                "FACETIDE_MRMEM_USER_ID": "",
+                "FACETIDE_NUTRITION_MCP_URL": "",
+                "FACETIDE_EVIDENCE_FILE": "",
+                "FACETIDE_BRIDGE_ALLOWED_SOURCES": "",
+            },
+        ):
+            with self.assertRaisesRegex(ValidationError, "FACETIDE_MRMEM_DIR direct SQLite mode has been removed"):
+                LifeStore(db_path)
+
+        with patch.dict(
+            os.environ,
+            {
+                "FACETIDE_MRMEM_DIR": "",
+                "FACETIDE_MRMEM_URL": "http://127.0.0.1:8765",
+                "FACETIDE_MRMEM_USER_ID": "",
+                "FACETIDE_NUTRITION_MCP_URL": "",
+                "FACETIDE_EVIDENCE_FILE": "",
+                "FACETIDE_BRIDGE_ALLOWED_SOURCES": "",
+            },
+        ):
+            with self.assertRaisesRegex(
+                ValidationError, "MR-Mem integration requires both FACETIDE_MRMEM_URL and FACETIDE_MRMEM_USER_ID"
+            ):
+                LifeStore(db_path)
+
+        with patch.dict(
+            os.environ,
+            {
+                "FACETIDE_MRMEM_DIR": "",
+                "FACETIDE_MRMEM_URL": "http://mr-mem-aml:8765",
+                "FACETIDE_MRMEM_USER_ID": "alice",
+                "FACETIDE_MRMEM_TOKEN": "tok-env",
+                "FACETIDE_NUTRITION_MCP_URL": "",
+                "FACETIDE_EVIDENCE_FILE": "",
+                "FACETIDE_BRIDGE_ALLOWED_SOURCES": "",
+            },
+        ):
+            store = LifeStore(db_path)
+            self.assertIsInstance(store.source, CompositeSource)
+            self.assertIsInstance(store.source.sources[0], MrMemExportSource)
 
 
 if __name__ == "__main__":

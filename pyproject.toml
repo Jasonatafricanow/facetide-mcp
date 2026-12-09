@@ -4,11 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "facetide-mcp"
-version = "0.5.1"
+version = "0.6.0"
 description = "Local-first personal life review and evidence projection MCP server"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["mcp>=1.28,<2"]
+
+[project.optional-dependencies]
+mrmem = ["mr-mem>=0.2.0; python_version >= '3.12'"]
 
 [project.scripts]
 facetide-mcp = "facetide.server:main"

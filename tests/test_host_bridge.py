@@ -15,7 +15,9 @@ class HostBridgeTest(unittest.TestCase):
         self.env = patch.dict(os.environ, {
             "FACETIDE_BRIDGE_ALLOWED_SOURCES": "calendar,github",
             "FACETIDE_MRMEM_DIR": "",
+            "FACETIDE_MRMEM_URL": "",
             "FACETIDE_MRMEM_USER_ID": "",
+            "FACETIDE_MRMEM_TOKEN": "",
             "FACETIDE_NUTRITION_MCP_URL": "",
             "FACETIDE_EVIDENCE_FILE": "",
         })
