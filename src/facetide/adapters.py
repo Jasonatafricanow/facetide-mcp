@@ -1,19 +1,158 @@
-"""Optional read-only upstream sources. No dependency on MR-Mem runtime.
+"""Optional read-only upstream sources.
 
-MR-Mem AML store contract: canonical_memory.payload + scoped native messages.
-The caller must explicitly configure the store path and user_id. Source
-verification follows Atlas's read-only MR-Mem reader, not a raw text index.
+MR-Mem v0.2 export contract: POST /v1/export/memories via MrMemClient (or
+built-in zero-dependency stdlib HTTP client on Python 3.11+ / minimal installs).
+Direct SQLite file access to MR-Mem stores has been retired.
 """
 from __future__ import annotations
 
-import hashlib
+import ipaddress
 import json
-import sqlite3
-from contextlib import closing
-from pathlib import Path
-from typing import Iterable
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Iterable
 
 from .sources import calendar_date, normalize_evidence
+
+_MAX_EXPORT_LIMIT = 200
+_CONTAINER_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _is_local_or_private_host(hostname: str) -> bool:
+    """Allow loopback, RFC1918 private nets, .local, and single-label container names."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host in ("localhost", "host.docker.internal") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        # Single-label container/service DNS name (e.g. mr-mem-aml, nutrition-mcp).
+        # Require at least one letter to reject numeric-only decimal IP tricks.
+        return (
+            "." not in host
+            and ":" not in host
+            and any(ch.isalpha() for ch in host)
+            and bool(_CONTAINER_HOST_RE.match(host))
+        )
+    if ip.is_loopback or ip.is_link_local:
+        return True
+    if isinstance(ip, ipaddress.IPv4Address):
+        return bool(ip.is_private)
+    return bool(ip.is_private)
+
+
+def _validate_http_url(
+    url: str,
+    *,
+    require_path: str | None = None,
+    error_message: str,
+) -> tuple[str, str]:
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError(error_message)
+    cleaned = url.strip()
+    parsed = urllib.parse.urlsplit(cleaned)
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(error_message)
+    if parsed.scheme == "http" and not _is_local_or_private_host(parsed.hostname):
+        raise ValueError(error_message)
+    if require_path is not None and parsed.path != require_path:
+        raise ValueError(error_message)
+    return cleaned.rstrip("/") if require_path is None else cleaned, parsed.hostname
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise OSError(f"HTTP redirects are forbidden (status {code})")
+
+
+class _FallbackMrMemHttpClient:
+    """Zero-dependency stdlib HTTP transport matching MR-Mem v0.2 /v1/export/memories."""
+
+    def __init__(
+        self,
+        base_url: str,
+        hostname: str,
+        *,
+        timeout: float = 15.0,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._hostname = hostname
+        self.timeout = float(timeout)
+        handlers: list[urllib.request.BaseHandler] = [_NoRedirectHandler()]
+        if _is_local_or_private_host(hostname):
+            handlers.append(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(*handlers)
+
+    def export_memories(
+        self,
+        *,
+        user_id: str,
+        occurred_from: str | None = None,
+        occurred_to: str | None = None,
+        active_only: bool = True,
+        include_segments: bool = False,
+        offset: int = 0,
+        limit: int = 50,
+        policy_profile: str = "production_assistant",
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "user_id": user_id,
+            "active_only": bool(active_only),
+            "include_segments": bool(include_segments),
+            "offset": int(offset),
+            "limit": int(limit),
+        }
+        if occurred_from is not None:
+            body["occurred_from"] = occurred_from
+        if occurred_to is not None:
+            body["occurred_to"] = occurred_to
+        headers: dict[str, str] = {
+            "Accept": "application/json",
+            "Content-Type": "application/json; charset=utf-8",
+            "X-MRMem-Policy-Profile": policy_profile,
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(
+            f"{self.base_url}/v1/export/memories",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                err_body = str(exc.reason)
+            finally:
+                exc.close()
+            raise RuntimeError(f"HTTP {exc.code} from /v1/export/memories: {err_body}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise OSError(f"request to /v1/export/memories failed: {exc}") from exc
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("invalid JSON response from /v1/export/memories") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("expected JSON object from /v1/export/memories")
+        return parsed
 
 
 class CompositeSource:
@@ -34,120 +173,243 @@ class CompositeSource:
                         records.append(item)
                     else:
                         warnings.append(f"Duplicate evidence reference ignored: {ident}")
-            except (OSError, sqlite3.Error, ValueError) as exc:
+            except Exception as exc:
                 warnings.append(f"{type(source).__name__} unavailable: {exc}")
         records.sort(key=lambda x: (x["occurred_at"], x["source_type"], x["source_ref"]))
         return records, warnings[:40]
 
 
-class MrMemAmlSource:
-    """Read-only projection of MR-Mem AML canonical data with native verification.
+class MrMemExportSource:
+    """Read-only projection of MR-Mem v0.2 via POST /v1/export/memories.
 
-    Requires the explicit AML storage pair as documented by ATLAS:
-      memory.sqlite / canonical_memory(payload JSON)
-      aml_source.sqlite / messages
-    No MemoryRuntime construction, migrations, search or recompilation.
+    Uses ``mr_mem.client.MrMemClient`` when available (Python 3.12+ with
+    ``mr-mem>=0.2.0`` installed) and falls back to a zero-dependency stdlib
+    HTTP client speaking the identical wire contract on Python 3.11+.
     """
 
-    def __init__(self, root: str | Path, user_id: str, max_items: int = 2000):
-        self.root = Path(root).expanduser().resolve()
+    def __init__(
+        self,
+        url: str,
+        user_id: str,
+        *,
+        token: str | None = None,
+        token_env: str = "FACETIDE_MRMEM_TOKEN",
+        policy_profile: str = "production_assistant",
+        max_items: int = 2000,
+        timeout: float = 15.0,
+        client: Any | None = None,
+    ) -> None:
+        if not isinstance(url, str) or not url.strip().lower().startswith(("http://", "https://")):
+            raise ValueError(
+                "Direct MR-Mem SQLite directory access is retired; "
+                "pass an http(s):// mr-mem-aml service URL"
+            )
+        self.url, self._hostname = _validate_http_url(
+            url,
+            error_message=(
+                "MR-Mem URL must be https://host or loopback/private/container http://host "
+                "without embedded credentials, query, or fragment"
+            ),
+        )
         if not isinstance(user_id, str) or not user_id.strip():
             raise ValueError("MR-Mem requires an explicit scoped user ID")
         self.user_id = user_id.strip()
+        if not isinstance(policy_profile, str) or not policy_profile.strip():
+            raise ValueError("policy_profile must be a nonempty string")
+        self.policy_profile = policy_profile.strip()
+        if isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 1:
+            raise ValueError("max_items must be an integer >= 1")
         self.max_items = max_items
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise ValueError("timeout must be a positive number")
+        self.timeout = float(timeout)
+        self.token = token
+        self.token_env = token_env
+        self._injected_client = client
+        self._sdk_client: Any | None = None
+        self._fallback_client: _FallbackMrMemHttpClient | None = None
 
-    def _connect(self, filename):
-        path = self.root / filename
-        if not path.is_file():
-            raise OSError(f"missing MR-Mem store: {filename}")
-        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA query_only=ON")
-        return connection
+        if client is None:
+            self._init_transport()
 
-    def _verify(self, db, ref):
-        if not isinstance(ref, dict) or ref.get("source_namespace") != "aml":
-            raise ValueError("unsupported MR-Mem source namespace")
-        fingerprint = ref.get("fingerprint")
-        if not isinstance(fingerprint, str) or len(fingerprint) != 64:
-            raise ValueError("unversioned native source")
-        row = db.execute(
-            "SELECT occurred_at,time_given,fingerprint,content FROM messages "
-            "WHERE user_id=? AND session_id=? AND record_id=?",
-            (self.user_id, ref.get("session_id"), ref.get("record_id")),
-        ).fetchone()
-        if row is None or row["fingerprint"] != fingerprint:
-            raise ValueError("current native source unavailable or revised")
-        digest = hashlib.sha256(row["content"].encode("utf-8")).hexdigest()
-        if digest != fingerprint:
-            raise ValueError("native source content fingerprint mismatch")
-        return row
+    def _resolve_token(self) -> str | None:
+        if isinstance(self.token, str) and self.token.strip():
+            return self.token.strip()
+        if self.token_env:
+            val = os.environ.get(self.token_env, "").strip()
+            if val:
+                return val
+        fallback = os.environ.get("MR_MEM_TOKEN", "").strip()
+        return fallback or None
+
+    def _init_transport(self) -> None:
+        try:
+            from mr_mem.client import MrMemClient  # type: ignore[import-not-found]
+        except Exception:
+            self._fallback_client = _FallbackMrMemHttpClient(
+                self.url, self._hostname, timeout=self.timeout
+            )
+            return
+        sdk = MrMemClient(
+            self.url,
+            user_id=self.user_id,
+            token=self._resolve_token(),
+            token_env=self.token_env,
+            policy_profile=self.policy_profile,
+            timeout=self.timeout,
+            bypass_local_proxy=True,
+        )
+        # Ensure single-label container service names also bypass host proxy.
+        if _is_local_or_private_host(self._hostname) and hasattr(sdk, "_opener"):
+            sdk._opener = urllib.request.build_opener(
+                _NoRedirectHandler(), urllib.request.ProxyHandler({})
+            )
+        self._sdk_client = sdk
+
+    def _export_page(
+        self,
+        *,
+        period_start: str,
+        period_end: str,
+        offset: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        if self._injected_client is not None:
+            return self._injected_client.export_memories(
+                user_id=self.user_id,
+                occurred_from=period_start,
+                occurred_to=period_end,
+                active_only=False,
+                include_segments=False,
+                offset=offset,
+                limit=limit,
+                policy_profile=self.policy_profile,
+            )
+        resolved_token = self._resolve_token()
+        if self._sdk_client is not None:
+            self._sdk_client.token = resolved_token
+            return self._sdk_client.export_memories(
+                user_id=self.user_id,
+                occurred_from=period_start,
+                occurred_to=period_end,
+                active_only=False,
+                include_segments=False,
+                offset=offset,
+                limit=limit,
+                policy_profile=self.policy_profile,
+            )
+        assert self._fallback_client is not None
+        return self._fallback_client.export_memories(
+            user_id=self.user_id,
+            occurred_from=period_start,
+            occurred_to=period_end,
+            active_only=False,
+            include_segments=False,
+            offset=offset,
+            limit=limit,
+            policy_profile=self.policy_profile,
+            token=resolved_token,
+        )
 
     def query(self, period_start, period_end, domains):
-        if not (self.root / "memory.sqlite").is_file():
-            return [], ["MR-Mem store missing: memory.sqlite"]
-        if not (self.root / "aml_source.sqlite").is_file():
-            return [], ["MR-Mem AML source missing: aml_source.sqlite"]
-        records, warnings = [], []
-        with closing(self._connect("memory.sqlite")) as memory_db, closing(self._connect("aml_source.sqlite")) as source_db:
-            for index, row in enumerate(memory_db.execute("SELECT payload FROM canonical_memory")):
-                if index >= 100000:
-                    warnings.append("MR-Mem canonical scan capped at 100000 rows")
-                    break
+        records: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        offset = 0
+        capped = False
+
+        while True:
+            try:
+                resp = self._export_page(
+                    period_start=period_start,
+                    period_end=period_end,
+                    offset=offset,
+                    limit=_MAX_EXPORT_LIMIT,
+                )
+            except Exception as exc:
+                return [], [f"MR-Mem export service unavailable: {exc}"]
+
+            if not isinstance(resp, dict) or not isinstance(resp.get("data"), list):
+                return [], ["MR-Mem export service unavailable: malformed response envelope"]
+
+            batch = resp["data"]
+            total = resp.get("total")
+            if not batch:
+                break
+
+            for idx, mem in enumerate(batch):
                 try:
-                    mem = json.loads(row["payload"])
-                    scope = mem.get("scope", {})
-                    if (scope.get("domain") != "user" or scope.get("user_id") != self.user_id):
+                    if not isinstance(mem, dict):
+                        raise ValueError("memory entry must be an object")
+                    occurred_at = mem.get("occurred_at")
+                    if not occurred_at:
+                        # time_given=False -> occurred_at=None: never substitute known_at.
                         continue
-                    refs = mem.get("provenance", {}).get("source_refs", [])
-                    if not refs:
-                        continue
-                    occurred = []
-                    for ref in refs:
-                        src = self._verify(source_db, ref)
-                        if bool(src["time_given"]) and src["occurred_at"]:
-                            occurred.append(src["occurred_at"])
-                    if not occurred:
-                        # No known event date: never substitute commit or ordering time.
-                        continue
-                    timestamp = min(occurred)
-                    day = calendar_date(timestamp)
-                    if not period_start <= day <= period_end:
+                    day = calendar_date(occurred_at)
+                    if not (period_start <= day <= period_end):
                         continue
                     lifecycle = mem.get("lifecycle", "")
                     status = "active" if lifecycle == "active" else "retracted"
                     raw_attributes = mem.get("attributes") or {}
-                    attributes = raw_attributes if isinstance(raw_attributes, dict) else dict(raw_attributes)
+                    attributes = (
+                        raw_attributes
+                        if isinstance(raw_attributes, dict)
+                        else dict(raw_attributes)
+                    )
                     tagged = attributes.get("facetide_domains", [])
-                    matched = [d for d in tagged if d in domains] if isinstance(tagged, list) else []
-                    known_at = mem.get("committed_at") or None
+                    matched = (
+                        [d for d in tagged if d in domains]
+                        if isinstance(tagged, list)
+                        else []
+                    )
+                    known_at = mem.get("known_at") or None
                     if known_at:
                         calendar_date(known_at)
                     raw_text = mem.get("content", "")
                     if not isinstance(raw_text, str):
                         raise ValueError("semantic memory content is not a string")
-                    item = normalize_evidence({
-                        "source_type": "mrmem",
-                        "source_ref": str(mem["memory_id"]),
-                        "occurred_at": timestamp,
-                        "known_at": known_at,
-                        "domain_ids": matched,
-                        # The host-admitted semantic statement is not independently
-                        # verified as an external fact; preserve the uncertainty.
-                        "evidence_kind": "inference",
-                        "resolution_status": status,
-                        "change": None,
-                        "summary": raw_text[:500],
-                    }, domains)
+                    memory_id = mem["memory_id"]
+                    item = normalize_evidence(
+                        {
+                            "source_type": "mrmem",
+                            "source_ref": str(memory_id),
+                            "occurred_at": occurred_at,
+                            "known_at": known_at,
+                            "domain_ids": matched,
+                            # Host-admitted semantic statement; preserve inference uncertainty.
+                            "evidence_kind": "inference",
+                            "resolution_status": status,
+                            "change": None,
+                            "summary": raw_text[:500],
+                        },
+                        domains,
+                    )
                     records.append(item)
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     if len(warnings) < 30:
-                        warnings.append(f"MR-Mem row {index + 1}: {exc}")
-            records.sort(key=lambda x: (x["occurred_at"], x["source_ref"]))
-            if len(records) > self.max_items:
-                warnings.append(f"MR-Mem evidence capped at {self.max_items}; use a narrower period")
-                records = records[:self.max_items]
+                        warnings.append(f"MR-Mem row {offset + idx + 1}: {exc}")
+
+            offset += len(batch)
+            more_on_server = (
+                isinstance(total, int) and offset < total
+            ) or (not isinstance(total, int) and len(batch) == _MAX_EXPORT_LIMIT)
+
+            if len(records) > self.max_items or (len(records) == self.max_items and more_on_server):
+                capped = True
+                records = records[: self.max_items]
+                break
+            if not more_on_server:
+                break
+
+        records.sort(key=lambda x: (x["occurred_at"], x["source_ref"]))
+        if capped:
+            warnings.append(
+                f"MR-Mem evidence capped at {self.max_items}; use a narrower period"
+            )
         return records, warnings
+
+
+# Backward-compatible class alias; local directory paths are still rejected with ValueError.
+MrMemAmlSource = MrMemExportSource
 
 
 class NutritionMcpSource:
@@ -161,15 +423,15 @@ class NutritionMcpSource:
 
     def __init__(self, url: str, member_id: str | None = None,
                  token_env: str = "FACETIDE_NUTRITION_TOKEN"):
-        from urllib.parse import urlsplit
-        parsed = urlsplit(url)
-        local = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
-        if (parsed.scheme not in {"https", "http"} or
-            (parsed.scheme == "http" and not local) or
-            parsed.username or parsed.password or parsed.query or parsed.fragment or
-            parsed.path != "/mcp" or not parsed.netloc):
-            raise ValueError("Nutrition MCP URL must be https://host/mcp or loopback http://host/mcp")
-        self.url = url
+        cleaned, _ = _validate_http_url(
+            url,
+            require_path="/mcp",
+            error_message=(
+                "Nutrition MCP URL must be https://host/mcp or "
+                "loopback/private/container http://host/mcp"
+            ),
+        )
+        self.url = cleaned
         self.member_id = member_id or None
         self.token_env = token_env
 
@@ -212,7 +474,7 @@ class NutritionMcpSource:
     def query(self, period_start, period_end, domains):
         import asyncio
         import concurrent.futures
-        from datetime import date, datetime, timezone
+        from datetime import date
         days = (date.fromisoformat(period_end) - date.fromisoformat(period_start)).days + 1
         if days <= 0:
             raise ValueError("invalid report period")
