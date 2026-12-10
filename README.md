@@ -145,6 +145,27 @@ Example MCP host configuration (replace the executable path for your environment
 
 The evidence file environment variable is optional. Without it, Facetide still supports scores, goals, and manual review notes. The database defaults to \`~/.local/share/facetide/facetide.sqlite3\` (or the platform's \`XDG_DATA_HOME\`).
 
+### Docker
+
+The root `Dockerfile` runs as non-root user `facetide` with default command `facetide-web --no-browser --host 0.0.0.0 --port 8765` (override CMD with `["facetide-mcp"]` for stdio MCP mode), exposes ports `8765` (Web workbench) and `8768` (read-only Summary API), persists data under `/var/lib/facetide`, and includes a `/api/bootstrap` `HEALTHCHECK`:
+
+~~~sh
+docker build -t facetide-mcp:0.6.1 .
+docker run -d --name facetide \
+  -p 127.0.0.1:8766:8765 \
+  -v facetide-data:/var/lib/facetide \
+  -e FACETIDE_DB_PATH="/var/lib/facetide/facetide.sqlite3" \
+  -e FACETIDE_MRMEM_URL="http://mr-mem:8765" \
+  -e FACETIDE_MRMEM_TOKEN="<token>" \
+  -e FACETIDE_ALLOWED_HOSTS="127.0.0.1:8766,localhost:8766" \
+  -e FACETIDE_ALLOWED_ORIGINS="" \
+  -e FACETIDE_SUMMARY_LISTEN="0.0.0.0:8768" \
+  -e FACETIDE_SUMMARY_TOKEN="<summary-token>" \
+  facetide-mcp:0.6.1
+~~~
+
+Key container environment variables: `FACETIDE_DB_PATH`, `FACETIDE_MRMEM_URL`, `FACETIDE_ALLOWED_HOSTS`, `FACETIDE_ALLOWED_ORIGINS`, `FACETIDE_SUMMARY_LISTEN`, and `FACETIDE_SUMMARY_TOKEN`.
+
 ## First review (default profile)
 
 1. Call `facetide_context(period_start, period_end)` to read the schema, goals and prior confirmed review.
@@ -249,3 +270,11 @@ The tests cover partial scores, explicit confirmation, goal version conflict, so
 ## Next integration milestone
 
 Wire a verified MR-MEM event read API (including LCE \`occurred_at\` / \`known_at\`, source revision status), then optionally read aggregate health records from Nutrition-Tracker-MCP. Neither upstream system should be made dependent on Facetide.
+
+## Companion Suite (Full-Stack Deployment)
+
+This repository is part of a modular 7-repository personal agent suite (enabled in the stack via `--profile insights`). Each component runs standalone, or together via the public Docker Compose stack in [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (`deploy/compose.stack.yaml`):
+
+- **Core stack**: [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (task SQL authority, dashboard, outbox dispatcher, companion daemon) · [Mind-Runtime](https://github.com/Jasonatafricanow/Mind-Runtime) (wake intent & proactive ledger) · [MR-Mem](https://github.com/Jasonatafricanow/MR-Mem) (semantic memory & MCP)
+- **Insights profile (`--profile insights`)**: **[facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp)** · [Atlas](https://github.com/Jasonatafricanow/Atlas)
+- **Health profile (`--profile health`)**: [Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp) · [Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)
