@@ -37,4 +37,4 @@ jobs:
           python -m pip install build
           python -m build --wheel --outdir dist
           python -m pip install --force-reinstall --no-deps dist/*.whl
-          python -c "import facetide, facetide.server, facetide.web; from importlib.resources import files; assert facetide.__version__ == '0.6.0'; assert files('facetide').joinpath('static', 'index.html').is_file()"
+          python -c "import facetide, facetide.server, facetide.web; from importlib.resources import files; assert facetide.__version__ == '0.6.1'; assert files('facetide').joinpath('static', 'index.html').is_file()"

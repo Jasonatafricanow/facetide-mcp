@@ -3,7 +3,7 @@
 [![CI](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.11-3776AB?logo=python&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.6.0-555)
+![Version](https://img.shields.io/badge/version-0.6.1-555)
 ![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
 
 **Agent-native personal life observation and reflection, implemented as a local-first MCP server.**
@@ -25,7 +25,7 @@ facetide-web      # workbench at http://127.0.0.1:8765
 
 ---
 
-## Current version: 0.6.0 — MR-Mem v0.2 HTTP export client & packaging
+## Current version: 0.6.1 — Container host/origin allowlist, healthcheck & MR-Mem v0.2 export client
 
 In addition to the MCP protocol, v0.2 includes a **local four-view workbench** with a seven-sector wheel, guided period reviews, selected evidence refs, goal lifecycle editor and immutable history.
 
