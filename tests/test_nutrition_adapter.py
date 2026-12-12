@@ -60,6 +60,8 @@ class NutritionAdapterTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 NutritionMcpSource(url)
         NutritionMcpSource("http://127.0.0.1:3457/mcp")
+        NutritionMcpSource("http://192.168.1.20:8788/mcp")
+        NutritionMcpSource("http://nutrition-mcp:8788/mcp")
 
 
 if __name__ == "__main__":

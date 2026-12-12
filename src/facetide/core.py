@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .sources import EmptySource, EvidenceSource, JsonlSource, HostBridgeSource, normalize_evidence
-from .adapters import CompositeSource, MrMemAmlSource, NutritionMcpSource
+from .adapters import CompositeSource, MrMemExportSource, NutritionMcpSource
 
 DOMAINS = {
     "career": "Work & career",
@@ -107,12 +107,27 @@ class LifeStore:
             self.source = source
         else:
             sources = []
-            mr_dir = os.environ.get("FACETIDE_MRMEM_DIR")
-            mr_user = os.environ.get("FACETIDE_MRMEM_USER_ID")
-            if bool(mr_dir) != bool(mr_user):
-                raise ValidationError("MR-Mem integration requires both FACETIDE_MRMEM_DIR and FACETIDE_MRMEM_USER_ID")
+            mr_dir = os.environ.get("FACETIDE_MRMEM_DIR", "").strip()
             if mr_dir:
-                sources.append(MrMemAmlSource(mr_dir, mr_user))
+                raise ValidationError(
+                    "FACETIDE_MRMEM_DIR direct SQLite mode has been removed; "
+                    "configure FACETIDE_MRMEM_URL pointing to mr-mem-aml"
+                )
+            mr_url = os.environ.get("FACETIDE_MRMEM_URL", "").strip()
+            mr_user = os.environ.get("FACETIDE_MRMEM_USER_ID", "").strip()
+            if bool(mr_url) != bool(mr_user):
+                raise ValidationError(
+                    "MR-Mem integration requires both FACETIDE_MRMEM_URL and FACETIDE_MRMEM_USER_ID"
+                )
+            if mr_url:
+                mr_policy = os.environ.get("FACETIDE_MRMEM_POLICY_PROFILE", "").strip() or "production_assistant"
+                sources.append(
+                    MrMemExportSource(
+                        mr_url,
+                        mr_user,
+                        policy_profile=mr_policy,
+                    )
+                )
             nutrition_url = os.environ.get("FACETIDE_NUTRITION_MCP_URL")
             if nutrition_url:
                 sources.append(NutritionMcpSource(

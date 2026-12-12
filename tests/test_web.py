@@ -137,6 +137,79 @@ class WorkbenchTests(unittest.TestCase):
         status, _, _ = self.request("GET", "/api/context?start=2026-11-06&end=2026-11-05")
         self.assertEqual(status, 400)
 
+    def test_allowed_hosts_and_origins_env_for_container_port_mapping(self):
+        import os
+        from unittest import mock
+        from facetide.web import build_parser
+
+        # CLI --host defaults to FACETIDE_HOST or 127.0.0.1
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FACETIDE_HOST", None)
+            self.assertEqual(build_parser().parse_args([]).host, "127.0.0.1")
+        with mock.patch.dict(os.environ, {"FACETIDE_HOST": "0.0.0.0"}):
+            self.assertEqual(build_parser().parse_args([]).host, "0.0.0.0")
+            self.assertEqual(build_parser().parse_args(["--host", "127.0.0.1"]).host, "127.0.0.1")
+
+        # Configure container-style mapped loopback + explicit non-loopback host/origin + wildcard ignored
+        with mock.patch.dict(os.environ, {
+            "FACETIDE_ALLOWED_HOSTS": "127.0.0.1:8766, localhost:8766, facetide.lan:8766, *",
+            "FACETIDE_ALLOWED_ORIGINS": "https://facetide.example/, *",
+        }):
+            srv = WorkbenchServer(("127.0.0.1", 0), LifeStore(Path(self.folder.name) / "allow.sqlite3"))
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                def req(method, path, body=None, hdrs=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+                    try:
+                        conn.request(method, path, body=None if body is None else json.dumps(body), headers=hdrs or {})
+                        r = conn.getresponse()
+                        return r.status, r.read()
+                    finally:
+                        conn.close()
+
+                # Mapped loopback host -> 200; unlisted host -> 403 (wildcard '*' ignored)
+                self.assertEqual(req("GET", "/api/bootstrap", hdrs={"Host": "127.0.0.1:8766"})[0], 200)
+                self.assertEqual(req("GET", "/api/bootstrap", hdrs={"Host": "localhost:8766"})[0], 200)
+                self.assertEqual(req("GET", "/api/bootstrap", hdrs={"Host": "facetide.lan:8766"})[0], 200)
+                self.assertEqual(req("GET", "/api/bootstrap", hdrs={"Host": "evil.example:8766"})[0], 403)
+
+                goal = {
+                    "title": "Walk 30m",
+                    "enough_condition": "Most days",
+                    "domain_ids": ["health"],
+                    "user_confirmed": True,
+                }
+                base_hdrs = {
+                    "Host": "127.0.0.1:8766",
+                    "Content-Type": "application/json",
+                    "X-Facetide-Token": srv.token,
+                }
+                # Loopback host auto-derives Origin http://127.0.0.1:8766 -> 201
+                self.assertEqual(
+                    req("POST", "/api/goals", goal, {**base_hdrs, "Origin": "http://127.0.0.1:8766"})[0],
+                    201,
+                )
+                # Explicit FACETIDE_ALLOWED_ORIGINS entry -> 201
+                self.assertEqual(
+                    req("POST", "/api/goals", goal, {**base_hdrs, "Origin": "https://facetide.example"})[0],
+                    201,
+                )
+                # Non-loopback host does NOT auto-derive Origin -> 403
+                self.assertEqual(
+                    req("POST", "/api/goals", goal, {**base_hdrs, "Host": "facetide.lan:8766", "Origin": "http://facetide.lan:8766"})[0],
+                    403,
+                )
+                # Unlisted Origin -> 403
+                self.assertEqual(
+                    req("POST", "/api/goals", goal, {**base_hdrs, "Origin": "https://evil.example"})[0],
+                    403,
+                )
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()

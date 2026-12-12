@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -20,12 +21,63 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8")}
 
 
+def _parse_csv_entries(raw: str) -> tuple[str, ...]:
+    items = []
+    for part in (raw or "").split(","):
+        cleaned = part.strip().rstrip("/")
+        if cleaned and cleaned != "*":
+            items.append(cleaned)
+    return tuple(items)
+
+
+def _is_loopback_host(host_header: str) -> bool:
+    host = host_header.strip().lower()
+    if host.startswith("[::1]"):
+        rest = host[5:]
+        return rest == "" or (rest.startswith(":") and rest[1:].isdigit())
+    name, sep, port = host.partition(":")
+    if sep and not port.isdigit():
+        return False
+    return name in ("127.0.0.1", "localhost")
+
+
+def build_allowed_hosts_and_origins(
+    port: int,
+    allowed_hosts_env: str | None = None,
+    allowed_origins_env: str | None = None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Build accepted Host and Origin sets; auto-derive http://<host> for loopback hosts."""
+    hosts = {
+        f"127.0.0.1:{port}",
+        f"localhost:{port}",
+        f"[::1]:{port}",
+    }
+    raw_hosts = os.environ.get("FACETIDE_ALLOWED_HOSTS", "") if allowed_hosts_env is None else allowed_hosts_env
+    for entry in _parse_csv_entries(raw_hosts):
+        hosts.add(entry.lower())
+
+    origins = {f"http://{h}" for h in hosts if _is_loopback_host(h)}
+    raw_origins = (
+        os.environ.get("FACETIDE_ALLOWED_ORIGINS", "")
+        if allowed_origins_env is None
+        else allowed_origins_env
+    )
+    for entry in _parse_csv_entries(raw_origins):
+        origins.add(entry.lower())
+    return frozenset(hosts), frozenset(origins)
+
+
 class WorkbenchServer(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, store):
+    def __init__(self, address, store, allowed_hosts=None, allowed_origins=None):
         super().__init__(address, WorkbenchHandler)
         self.store = store
         self.token = secrets.token_urlsafe(32)
+        self.allowed_hosts, self.allowed_origins = build_allowed_hosts_and_origins(
+            self.server_port,
+            allowed_hosts_env=allowed_hosts,
+            allowed_origins_env=allowed_origins,
+        )
         # Service identity for the read-only summary (WorkBench). Configured, never the browser's session
         # token (that one is handed out by /api/bootstrap). Unset or too short: the route is disabled.
         summary = os.environ.get("FACETIDE_SUMMARY_TOKEN", "")
@@ -54,9 +106,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def allowed(self):
-        accepted = (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
-        if self.headers.get("Host") not in accepted:
-            self.reply(403, {"error": "Host must be loopback"})
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host not in self.server.allowed_hosts:
+            self.reply(403, {"error": "Host not allowed"})
             return False
         return True
 
@@ -113,9 +165,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         req = urlsplit(self.path)
         if req.path not in ("/api/goals", "/api/reviews", "/api/agent-draft", "/api/agent-confirm"):
             return self.reply(404, {"error": "Not found"})
-        expected_origin = (f"http://127.0.0.1:{self.server.server_port}",
-                           f"http://localhost:{self.server.server_port}")
-        if self.headers.get("Origin") and self.headers["Origin"] not in expected_origin:
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/").lower()
+        if origin and origin not in self.server.allowed_origins:
             return self.reply(403, {"error": "Invalid origin"})
         if not secrets.compare_digest(self.headers.get("X-Facetide-Token", ""),
                                       self.server.token):
@@ -164,16 +215,67 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": "Data source unavailable"})
 
 
-def main():
+
+class SummaryHandler(WorkbenchHandler):
+    """Service listener for a dashboard in another container: GET /api/summary/v1 with the bearer token,
+    nothing else (no UI, no bootstrap token, no writes). The Host header is not checked because the caller
+    reaches this port by a non-loopback address; the service token is the only gate."""
+
+    def do_GET(self):
+        if urlsplit(self.path).path != "/api/summary/v1":
+            return self.reply(404, {"error": "Not found"})
+        try:
+            return self.summary()
+        except OSError:
+            return self.reply(503, {"error": "Data source unavailable"})
+
+    def do_POST(self):
+        return self.reply(404, {"error": "Not found"})
+
+    do_PUT = do_DELETE = do_PATCH = do_POST
+
+
+class SummaryServer(WorkbenchServer):
+    def __init__(self, address, store):
+        super().__init__(address, store)
+        self.RequestHandlerClass = SummaryHandler
+
+
+def summary_listen_address(value):
+    """FACETIDE_SUMMARY_LISTEN=host:port -> (host, port); empty -> None."""
+    if not value:
+        return None
+    host, sep, port = value.rpartition(":")
+    if not sep or not host or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("FACETIDE_SUMMARY_LISTEN must be host:port")
+    return host, int(port)
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description="Facetide local workbench")
+    parser.add_argument("--host", default=os.environ.get("FACETIDE_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("port must be 1..65535")
-    server = WorkbenchServer(("127.0.0.1", args.port), LifeStore())
-    url = f"http://127.0.0.1:{args.port}"
-    print(f"Facetide local UI: {url}", file=sys.stderr)
+    host = (args.host or "127.0.0.1").strip() or "127.0.0.1"
+    store = LifeStore()
+    server = WorkbenchServer((host, args.port), store)
+    display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    url = f"http://{display_host}:{args.port}"
+    print(f"Facetide local UI: {url} (bind {host}:{args.port})", file=sys.stderr)
+    listen = summary_listen_address(os.environ.get("FACETIDE_SUMMARY_LISTEN", ""))
+    if listen and server.summary_token:
+        # Separate socket, summary route only; the UI stays loopback-only.
+        side = SummaryServer(listen, store)
+        threading.Thread(target=side.serve_forever, daemon=True).start()
+        print(f"Facetide summary listener: {listen[0]}:{side.server_port}", file=sys.stderr)
     if not args.no_browser:
         webbrowser.open(url)
     try:

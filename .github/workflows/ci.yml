@@ -10,12 +10,13 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -31,3 +32,9 @@ jobs:
         run: node --test tests/test_workbench.cjs
       - name: Verify installed UI assets
         run: python -c "from importlib.resources import files; assert files('facetide').joinpath('static', 'index.html').is_file()"
+      - name: Build wheel and verify clean import
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          python -c "import facetide, facetide.server, facetide.web; from importlib.resources import files; assert facetide.__version__ == '0.6.1'; assert files('facetide').joinpath('static', 'index.html').is_file()"
