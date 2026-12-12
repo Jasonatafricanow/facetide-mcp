@@ -25,7 +25,9 @@ facetide-web      # workbench at http://127.0.0.1:8765
 
 ---
 
-## Current version: 0.6.1 â€” Container host/origin allowlist, healthcheck & MR-Mem v0.2 export client
+One-page architecture map (module dependencies, interface contracts, pitfalls already hit): [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Current version: 0.6.1 â€?Container host/origin allowlist, healthcheck & MR-Mem v0.2 export client
 
 In addition to the MCP protocol, v0.2 includes a **local four-view workbench** with a seven-sector wheel, guided period reviews, selected evidence refs, goal lifecycle editor and immutable history.
 
@@ -89,7 +91,7 @@ The normative workflow is [Agent Handoff v1](docs/agent-handoff-v1.md).
 - `facetide_draft`: stages exactly seven domain observations and two unscored
   axes with provider-scoped sources and explicit value-judgment attribution.
 - `facetide_confirm`: links the explicitly approved draft to an immutable
-  review containing the user's own optional 0â€“10 ratings (half points allowed).
+  review containing the user's own optional 0â€?0 ratings (half points allowed).
 
 Existing `facetide_compile_batch` and `facetide_compile_state_report`
 are retained for backward compatibility, **not the recommended Agent workflow**.
@@ -97,7 +99,7 @@ Their semantic pipeline should not be required in a normal Facetide integration.
 
 ## MVP status
 
-- Seven life domains with optional **user-owned 0â€“10 ratings** (half points allowed).
+- Seven life domains with optional **user-owned 0â€?0 ratings** (half points allowed).
 - Two unscored narrative axes: **personal growth** and **self-realization**.
 - Goals with **building / maintaining / reflecting / simplifying** states, "enough" conditions, and optional outcome / driver / guardrail indicators.
 - A goal can support multiple life domains.
