@@ -6,6 +6,7 @@
 ![Version](https://img.shields.io/badge/version-0.6.1-555)
 ![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
 [![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/facetide-mcp)](https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp?s=readme)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Ffacetide-mcp/versions/latest)
 
 <!-- mcp-name: io.github.Jasonatafricanow/facetide-mcp -->
 
