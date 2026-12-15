@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.jasonatafricanow/facetide-mcp",
+  "title": "Facetide MCP",
+  "description": "Local-first MCP server and 4-view web workbench for evidence-backed personal reflection.",
+  "version": "0.6.1",
+  "repository": {
+    "url": "https://github.com/Jasonatafricanow/facetide-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/jasonatafricanow/facetide-mcp:0.6.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "facetide-mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "FACETIDE_DB_PATH",
+          "description": "Path to local SQLite database file inside the container",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FACETIDE_TOOL_PROFILE",
+          "description": "Tool surface profile: compact (default, 3 tools) or legacy (18 tools)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FACETIDE_ENABLE_GOAL_TOOL",
+          "description": "Set to 1 to expose the opt-in facetide_upsert_goal tool",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

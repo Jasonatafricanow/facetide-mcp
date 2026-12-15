@@ -5,6 +5,9 @@
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.11-3776AB?logo=python&logoColor=white)
 ![Version](https://img.shields.io/badge/version-0.6.1-555)
 ![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
+[![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/facetide-mcp)](https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp?s=readme)
+
+<!-- mcp-name: io.github.jasonatafricanow/facetide-mcp -->
 
 **Agent-native personal life observation and reflection, implemented as a local-first MCP server.**
 
@@ -27,7 +30,7 @@ facetide-web      # workbench at http://127.0.0.1:8765
 
 One-page architecture map (module dependencies, interface contracts, pitfalls already hit): [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Current version: 0.6.1 �?Container host/origin allowlist, healthcheck & MR-Mem v0.2 export client
+## Current version: 0.6.1 â€?Container host/origin allowlist, healthcheck & MR-Mem v0.2 export client
 
 In addition to the MCP protocol, v0.2 includes a **local four-view workbench** with a seven-sector wheel, guided period reviews, selected evidence refs, goal lifecycle editor and immutable history.
 
@@ -91,7 +94,7 @@ The normative workflow is [Agent Handoff v1](docs/agent-handoff-v1.md).
 - `facetide_draft`: stages exactly seven domain observations and two unscored
   axes with provider-scoped sources and explicit value-judgment attribution.
 - `facetide_confirm`: links the explicitly approved draft to an immutable
-  review containing the user's own optional 0�?0 ratings (half points allowed).
+  review containing the user's own optional 0â€?0 ratings (half points allowed).
 
 Existing `facetide_compile_batch` and `facetide_compile_state_report`
 are retained for backward compatibility, **not the recommended Agent workflow**.
@@ -99,7 +102,7 @@ Their semantic pipeline should not be required in a normal Facetide integration.
 
 ## MVP status
 
-- Seven life domains with optional **user-owned 0�?0 ratings** (half points allowed).
+- Seven life domains with optional **user-owned 0â€?0 ratings** (half points allowed).
 - Two unscored narrative axes: **personal growth** and **self-realization**.
 - Goals with **building / maintaining / reflecting / simplifying** states, "enough" conditions, and optional outcome / driver / guardrail indicators.
 - A goal can support multiple life domains.
@@ -277,6 +280,6 @@ Wire a verified MR-MEM event read API (including LCE \`occurred_at\` / \`known_a
 
 This repository is part of a modular 7-repository personal agent suite (enabled in the stack via `--profile insights`). Each component runs standalone, or together via the public Docker Compose stack in [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (`deploy/compose.stack.yaml`):
 
-- **Core stack**: [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (task SQL authority, dashboard, outbox dispatcher, companion daemon) · [Mind-Runtime](https://github.com/Jasonatafricanow/Mind-Runtime) (wake intent & proactive ledger) · [MR-Mem](https://github.com/Jasonatafricanow/MR-Mem) (semantic memory & MCP)
-- **Insights profile (`--profile insights`)**: **[facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp)** · [Atlas](https://github.com/Jasonatafricanow/Atlas)
-- **Health profile (`--profile health`)**: [Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp) · [Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)
+- **Core stack**: [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (task SQL authority, dashboard, outbox dispatcher, companion daemon) Â· [Mind-Runtime](https://github.com/Jasonatafricanow/Mind-Runtime) (wake intent & proactive ledger) Â· [MR-Mem](https://github.com/Jasonatafricanow/MR-Mem) (semantic memory & MCP)
+- **Insights profile (`--profile insights`)**: **[facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp)** Â· [Atlas](https://github.com/Jasonatafricanow/Atlas)
+- **Health profile (`--profile health`)**: [Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp) Â· [Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)

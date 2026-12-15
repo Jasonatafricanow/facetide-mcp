@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from .core import LifeStore
 
@@ -19,19 +20,25 @@ if PROFILE not in {"compact", "legacy"}:
     raise ValueError("FACETIDE_TOOL_PROFILE must be compact or legacy")
 
 
-def _legacy_tool(fn):
+def _legacy_tool(*, annotations: ToolAnnotations):
     """Keep Python APIs importable but hide old MCP tools by default."""
-    return mcp.tool()(fn) if PROFILE == "legacy" else fn
+    def decorator(fn):
+        return mcp.tool(annotations=annotations)(fn) if PROFILE == "legacy" else fn
+    return decorator
 
 
-def _goal_tool(fn):
+def _goal_tool(*, annotations: ToolAnnotations):
     """Opt-in goal writes; the local workbench already has a goal editor."""
-    return mcp.tool()(fn) if (
-        PROFILE == "legacy" or os.environ.get("FACETIDE_ENABLE_GOAL_TOOL") == "1"
-    ) else fn
+    def decorator(fn):
+        return mcp.tool(annotations=annotations)(fn) if (
+            PROFILE == "legacy" or os.environ.get("FACETIDE_ENABLE_GOAL_TOOL") == "1"
+        ) else fn
+    return decorator
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_context(period_start: str, period_end: str, history_limit: int = 0) -> dict:
     """Start or resume a 7+2 reflection. ONE read tool for schema, goals, history.
 
@@ -44,7 +51,9 @@ def facetide_context(period_start: str, period_end: str, history_limit: int = 0)
     return LifeStore().agent_context(period_start, period_end, history_limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False,
+))
 def facetide_draft(
     period_start: str, period_end: str, evidence: list[dict],
     domains: list[dict], axes: list[dict], agent_note: str = "",
@@ -64,7 +73,9 @@ def facetide_draft(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False,
+))
 def facetide_confirm(
     draft_id: str, expected_hash: str, domain_scores: dict[str, float],
     user_confirmed: bool, user_notes: str = "",
@@ -87,13 +98,17 @@ def facetide_confirm(
     )
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_get_snapshot() -> dict:
     """Read the current seven life domains, latest user ratings, and goals."""
     return LifeStore().get_snapshot()
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_prepare_review(period_start: str, period_end: str) -> dict:
     """Build review context (YYYY-MM-DD inclusive); NEVER infer ratings from evidence.
 
@@ -103,7 +118,9 @@ def facetide_prepare_review(period_start: str, period_end: str) -> dict:
     return LifeStore().prepare_review(period_start, period_end)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_publish_source_bundle(records: list[dict]) -> dict:
     """Opt-in generic ingestion of provider-scoped summaries by a host Agent.
 
@@ -118,7 +135,9 @@ def facetide_publish_source_bundle(records: list[dict]) -> dict:
     return LifeStore().publish_source_bundle(records)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_get_compilation_batch(
     period_start: str, period_end: str, offset: int = 0, limit: int = 25,
 ) -> dict:
@@ -135,7 +154,9 @@ def facetide_get_compilation_batch(
     return LifeStore().get_compilation_batch(period_start, period_end, offset, limit)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_compile_batch(
     period_start: str, period_end: str,
     offset: int, limit: int, batch_fingerprint: str,
@@ -159,7 +180,9 @@ def facetide_compile_batch(
     )
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_agent_brief(period_start: str, period_end: str) -> dict:
     """Get the Facetide Agent handoff v1 protocol, prior user review and goals.
 
@@ -170,7 +193,9 @@ def facetide_agent_brief(period_start: str, period_end: str) -> dict:
     return LifeStore().agent_brief(period_start, period_end)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False,
+))
 def facetide_stage_agent_review(
     period_start: str, period_end: str, evidence: list[dict],
     domains: list[dict], axes: list[dict], agent_note: str = "",
@@ -194,13 +219,17 @@ def facetide_stage_agent_review(
         domains=domains, axes=axes, agent_note=agent_note)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_get_agent_review(period_start: str, period_end: str) -> dict:
     """Return the most recent staged host-Agent 7+2 proposal for user review."""
     return LifeStore().get_agent_review(period_start, period_end)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False,
+))
 def facetide_confirm_agent_review(
     draft_id: str, expected_hash: str,
     domain_scores: dict[str, float], user_confirmed: bool,
@@ -220,7 +249,9 @@ def facetide_confirm_agent_review(
         self_realization=self_realization, revision_of=revision_of)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_get_state_context(period_start: str, period_end: str) -> dict:
     """LEGACY OPTIONAL: obtain context for the experimental state compiler.
 
@@ -231,7 +262,9 @@ def facetide_get_state_context(period_start: str, period_end: str) -> dict:
     return LifeStore().get_state_context(period_start, period_end)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False,
+))
 def facetide_compile_state_report(
     period_start: str, period_end: str, context_token: str,
     domains: list[dict], axes: list[dict],
@@ -258,7 +291,9 @@ def facetide_compile_state_report(
         context_token=context_token, domains=domains, axes=axes)
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_get_state_report(period_start: str, period_end: str) -> dict:
     """LEGACY OPTIONAL: read old state compiler proposals and source integrity.
 
@@ -267,7 +302,9 @@ def facetide_get_state_report(period_start: str, period_end: str) -> dict:
     return LifeStore().get_state_report(period_start, period_end)
 
 
-@_goal_tool
+@_goal_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False,
+))
 def facetide_upsert_goal(
     title: str, enough_condition: str, domain_ids: list[str],
     user_confirmed: bool, status: str = "building",
@@ -287,7 +324,9 @@ def facetide_upsert_goal(
     )
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False,
+))
 def facetide_save_review(
     period_start: str, period_end: str, domain_scores: dict[str, float],
     user_confirmed: bool, change_band: dict[str, list[str]] | None = None,
@@ -311,7 +350,9 @@ def facetide_save_review(
     )
 
 
-@_legacy_tool
+@_legacy_tool(annotations=ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+))
 def facetide_get_history(domain_id: str | None = None, limit: int = 12) -> dict:
     """List immutable period reviews; optionally filter to a rated domain."""
     return LifeStore().get_history(domain_id=domain_id, limit=limit)

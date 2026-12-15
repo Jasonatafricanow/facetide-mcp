@@ -51,10 +51,18 @@ class MCPProtocolTest(unittest.TestCase):
         async with stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                names = {item.name for item in (await session.list_tools()).tools}
+                tools = (await session.list_tools()).tools
+                names = {item.name for item in tools}
                 expected = COMPACT | (OLD if profile == "legacy" else
                                       {"facetide_upsert_goal"} if enable_goal else set())
                 self.assertEqual(names, expected)
+                for item in tools:
+                    self.assertIsNotNone(item.annotations, f"{item.name} missing annotations")
+                    for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                        self.assertIsInstance(
+                            getattr(item.annotations, hint), bool,
+                            f"{item.name}.{hint} must be explicit bool",
+                        )
                 result = await session.call_tool("facetide_context", {
                     "period_start": "2026-11-01",
                     "period_end": "2026-11-05",
