@@ -7,7 +7,7 @@
 ![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
 [![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/facetide-mcp)](https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp?s=readme)
 
-<!-- mcp-name: io.github.jasonatafricanow/facetide-mcp -->
+<!-- mcp-name: io.github.Jasonatafricanow/facetide-mcp -->
 
 **Agent-native personal life observation and reflection, implemented as a local-first MCP server.**
 

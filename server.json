@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.jasonatafricanow/facetide-mcp",
+  "name": "io.github.Jasonatafricanow/facetide-mcp",
   "title": "Facetide MCP",
   "description": "Local-first MCP server and 4-view web workbench for evidence-backed personal reflection.",
   "version": "0.6.1",
