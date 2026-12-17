@@ -20,7 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-dependencies = ["mcp>=1.28,<2"]
+dependencies = ["mcp>=1.28,<3"]
 
 [project.urls]
 Homepage = "https://github.com/Jasonatafricanow/facetide-mcp"
