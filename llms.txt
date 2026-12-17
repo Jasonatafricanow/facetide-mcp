@@ -1,0 +1,26 @@
+# Facetide MCP
+
+> Local-first personal life observation and periodic reflection MCP server with a 4-view web workbench, immutable SQLite history, and a compact 3-tool contract where the model drafts observations and only the user scores satisfaction.
+
+## Core Design
+
+- **Three default MCP tools**: `facetide_context` (read-only schema, goals, prior reviews), `facetide_draft` (stage 7 sourced life-domain observations + 2 narrative axes), and `facetide_confirm` (freeze explicit user-approved ratings 0–10 against the exact draft hash).
+- **Human authority**: Facetide never calculates an automatic happiness score, requires daily check-ins, or fabricates ratings from evidence.
+- **Local & auditable**: Single SQLite file shared between stdio MCP (`facetide-mcp`) and local web workbench (`facetide-web` on `http://127.0.0.1:8765`), zero telemetry.
+- **Optional read-only adapters**: Connects read-only to MR-Mem (`POST /v1/export/memories`) and Nutrition-Tracker-MCP reports.
+
+## Quickstart & Registry
+
+- Install: `pip install facetide-mcp` (or `pip install git+https://github.com/Jasonatafricanow/facetide-mcp.git`)
+- Run stdio MCP: `facetide-mcp` (or `python -m facetide`)
+- Run web workbench: `facetide-web`
+- Official MCP Registry ID: `io.github.Jasonatafricanow/facetide-mcp`
+- M8ven Trust Index: https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp
+- Glama Listing: https://glama.ai/mcp/servers/@Jasonatafricanow/facetide-mcp
+
+## Documentation
+
+- [README](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/README.md)
+- [One-Page Architecture Map](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/ARCHITECTURE.md)
+- [Agent Handoff v1 Contract](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/agent-handoff-v1.md)
+- [Product Workbench & MR-Mem Setup](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/product-workbench.md)
