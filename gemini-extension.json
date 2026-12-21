@@ -1,0 +1,11 @@
+{
+  "name": "facetide-mcp",
+  "version": "0.6.1",
+  "description": "Local-first MCP server and 4-view web workbench for evidence-backed personal reflection where the model drafts and only the user scores.",
+  "mcpServers": {
+    "facetide": {
+      "command": "uvx",
+      "args": ["facetide-mcp"]
+    }
+  }
+}

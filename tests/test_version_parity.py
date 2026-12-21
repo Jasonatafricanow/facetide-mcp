@@ -25,6 +25,9 @@ class VersionParityTest(unittest.TestCase):
         for pkg in oci_pkgs:
             self.assertTrue(pkg["identifier"].endswith(f":{version}"), pkg["identifier"])
 
+        gemini_ext = json.loads((ROOT / "gemini-extension.json").read_text(encoding="utf-8"))
+        self.assertEqual(gemini_ext["version"], version)
+
 
 if __name__ == "__main__":
     unittest.main()

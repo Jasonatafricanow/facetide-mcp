@@ -1,5 +1,6 @@
 # Facetide
 
+[![PyPI](https://img.shields.io/pypi/v/facetide-mcp?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/facetide-mcp/)
 [![CI](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.11-3776AB?logo=python&logoColor=white)
@@ -22,9 +23,22 @@ Facetide does not calculate a happiness score, replace your memory system, or re
 - **Local and inspectable.** One SQLite file shared by the MCP server and a four-view web workbench, with immutable history.
 
 ~~~sh
-python -m pip install -e .
-facetide-mcp      # MCP server over stdio
-facetide-web      # workbench at http://127.0.0.1:8765
+uvx facetide-mcp                  # zero-install MCP server over stdio
+# or: pip install facetide-mcp
+facetide-web                      # local 4-view workbench at http://127.0.0.1:8765
+~~~
+
+Wire into **Claude Desktop**, **Cursor**, **Claude Code**, or **Gemini CLI**:
+
+~~~json
+{
+  "mcpServers": {
+    "facetide": {
+      "command": "uvx",
+      "args": ["facetide-mcp"]
+    }
+  }
+}
 ~~~
 
 ---
@@ -277,10 +291,17 @@ The tests cover partial scores, explicit confirmation, goal version conflict, so
 
 Wire a verified MR-MEM event read API (including LCE \`occurred_at\` / \`known_at\`, source revision status), then optionally read aggregate health records from Nutrition-Tracker-MCP. Neither upstream system should be made dependent on Facetide.
 
-## Companion Suite (Full-Stack Deployment)
+## Local-First Personal Agent Stack
 
-This repository is part of a modular 7-repository personal agent suite (enabled in the stack via `--profile insights`). Each component runs standalone, or together via the public Docker Compose stack in [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (`deploy/compose.stack.yaml`):
+Facetide runs standalone or composes with three companion local-first MCP servers (full Docker Compose stack in [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench)):
 
-- **Core stack**: [Agent-WorkBench](https://github.com/Jasonatafricanow/Agent-WorkBench) (task SQL authority, dashboard, outbox dispatcher, companion daemon) Â· [Mind-Runtime](https://github.com/Jasonatafricanow/Mind-Runtime) (wake intent & proactive ledger) Â· [MR-Mem](https://github.com/Jasonatafricanow/MR-Mem) (semantic memory & MCP)
-- **Insights profile (`--profile insights`)**: **[facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp)** Â· [Atlas](https://github.com/Jasonatafricanow/Atlas)
-- **Health profile (`--profile health`)**: [Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp) Â· [Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)
+| Server | Role | Install / Registry |
+| --- | --- | --- |
+| **[facetide-mcp](https://github.com/Jasonatafricanow/facetide-mcp)** | Evidence-backed periodic reflection (3-tool loop + 4-view workbench) | [PyPI](https://pypi.org/project/facetide-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Ffacetide-mcp/versions/latest) |
+| **[MR-Mem](https://github.com/Jasonatafricanow/MR-Mem)** | Long-term source-backed semantic memory | [PyPI](https://pypi.org/project/mr-mem/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fmr-mem/versions/latest) |
+| **[Statebar-mcp](https://github.com/Jasonatafricanow/Statebar-mcp)** | Short-lived current state (deterministic reconciler + sleep-aligned biological day) | [PyPI](https://pypi.org/project/statebar-mcp/) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fstatebar-mcp/versions/latest) |
+| **[Nutrition-Tracker-MCP](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP)** | Agent-first household SQLite nutrition & health ledger | [GitHub](https://github.com/Jasonatafricanow/Nutrition-Tracker-MCP) · [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Fnutrition-tracker-mcp/versions/latest) |
+
+---
+
+*If evidence-backed, user-owned reflection resonates with you, consider giving the repo a ⭐.*

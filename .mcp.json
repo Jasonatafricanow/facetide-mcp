@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "facetide": {
+      "command": "uvx",
+      "args": ["facetide-mcp"]
+    }
+  }
+}
