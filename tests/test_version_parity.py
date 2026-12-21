@@ -25,6 +25,11 @@ class VersionParityTest(unittest.TestCase):
         for pkg in oci_pkgs:
             self.assertTrue(pkg["identifier"].endswith(f":{version}"), pkg["identifier"])
 
+        pypi_pkgs = [p for p in server.get("packages", []) if p.get("registryType") == "pypi"]
+        self.assertTrue(pypi_pkgs, "server.json must declare a PyPI package entry")
+        for pkg in pypi_pkgs:
+            self.assertEqual(pkg["version"], version)
+
         gemini_ext = json.loads((ROOT / "gemini-extension.json").read_text(encoding="utf-8"))
         self.assertEqual(gemini_ext["version"], version)
 

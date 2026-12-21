@@ -1,13 +1,11 @@
 # Facetide
 
-[![PyPI](https://img.shields.io/pypi/v/facetide-mcp?color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/facetide-mcp/)
-[![CI](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python](https://img.shields.io/badge/python-%E2%89%A53.11-3776AB?logo=python&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.6.1-555)
-![MCP](https://img.shields.io/badge/MCP-3%20tools-555)
+[![PyPI](https://img.shields.io/pypi/v/facetide-mcp?style=flat-square&color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/facetide-mcp/)
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Ffacetide-mcp/versions/latest)
+[![Glama](https://img.shields.io/badge/Glama-Claimed%20%C2%B7%20License%20A-2563EB?style=flat-square)](https://glama.ai/mcp/servers/@Jasonatafricanow/facetide-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/jasonatafricanow/facetide-mcp)](https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp?s=readme)
-[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Ffacetide-mcp/versions/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/Jasonatafricanow/facetide-mcp/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Jasonatafricanow/facetide-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-059669?style=flat-square)](LICENSE)
 
 <!-- mcp-name: io.github.Jasonatafricanow/facetide-mcp -->
 
@@ -109,7 +107,7 @@ The normative workflow is [Agent Handoff v1](docs/agent-handoff-v1.md).
 - `facetide_draft`: stages exactly seven domain observations and two unscored
   axes with provider-scoped sources and explicit value-judgment attribution.
 - `facetide_confirm`: links the explicitly approved draft to an immutable
-  review containing the user's own optional 0â€?0 ratings (half points allowed).
+  review containing the user's own optional 0–10 ratings (half points allowed).
 
 Existing `facetide_compile_batch` and `facetide_compile_state_report`
 are retained for backward compatibility, **not the recommended Agent workflow**.
@@ -117,7 +115,7 @@ Their semantic pipeline should not be required in a normal Facetide integration.
 
 ## MVP status
 
-- Seven life domains with optional **user-owned 0â€?0 ratings** (half points allowed).
+- Seven life domains with optional **user-owned 0–10 ratings** (half points allowed).
 - Two unscored narrative axes: **personal growth** and **self-realization**.
 - Goals with **building / maintaining / reflecting / simplifying** states, "enough" conditions, and optional outcome / driver / guardrail indicators.
 - A goal can support multiple life domains.

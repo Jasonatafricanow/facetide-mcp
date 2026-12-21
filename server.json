@@ -10,6 +10,36 @@
   },
   "packages": [
     {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "facetide-mcp",
+      "version": "0.6.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "FACETIDE_DB_PATH",
+          "description": "Path to local SQLite database file (default: ~/.local/share/facetide/facetide.sqlite3)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FACETIDE_TOOL_PROFILE",
+          "description": "Tool surface profile: compact (default, 3 tools) or legacy (18 tools)",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "FACETIDE_ENABLE_GOAL_TOOL",
+          "description": "Set to 1 to expose the opt-in facetide_upsert_goal tool",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    },
+    {
       "registryType": "oci",
       "identifier": "ghcr.io/jasonatafricanow/facetide-mcp:0.6.1",
       "transport": {
