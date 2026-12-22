@@ -30,6 +30,13 @@ def _parse_csv_entries(raw: str) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _is_loopback_bind(host: str) -> bool:
+    cleaned = (host or "").strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    return cleaned in ("127.0.0.1", "localhost", "::1")
+
+
 def _is_loopback_host(host_header: str) -> bool:
     host = host_header.strip().lower()
     if host.startswith("[::1]"):
@@ -69,7 +76,17 @@ def build_allowed_hosts_and_origins(
 
 class WorkbenchServer(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, store, allowed_hosts=None, allowed_origins=None):
+    _require_web_token_for_non_loopback = True
+
+    def __init__(self, address, store, allowed_hosts=None, allowed_origins=None, web_token=None):
+        raw_web_token = os.environ.get("FACETIDE_WEB_TOKEN", "") if web_token is None else web_token
+        self.web_token = raw_web_token.strip() or None
+        bind_host = address[0] if isinstance(address, tuple) and address else ""
+        if self._require_web_token_for_non_loopback and not _is_loopback_bind(bind_host) and not self.web_token:
+            raise ValueError(
+                f"refusing to bind non-loopback host {bind_host!r} without FACETIDE_WEB_TOKEN "
+                "(set FACETIDE_WEB_TOKEN or bind 127.0.0.1)"
+            )
         super().__init__(address, WorkbenchHandler)
         self.store = store
         self.token = secrets.token_urlsafe(32)
@@ -86,21 +103,25 @@ class WorkbenchServer(ThreadingHTTPServer):
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
     server: WorkbenchServer
+    timeout = 15
 
     def log_message(self, fmt, *args):
         if not self.path.startswith("/api/"):
             super().log_message(fmt, *args)
 
-    def reply(self, status, payload, mime="application/json; charset=utf-8"):
+    def reply(self, status, payload, mime="application/json; charset=utf-8", extra_headers=None):
         data = json.dumps(payload, ensure_ascii=False).encode() if not isinstance(payload, bytes) else payload
         self.send_response(status)
-        for key, val in {
+        headers = {
             "Content-Type": mime, "Content-Length": str(len(data)),
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; "
                                        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-        }.items():
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        for key, val in headers.items():
             self.send_header(key, val)
         self.end_headers()
         self.wfile.write(data)
@@ -112,10 +133,35 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def authorized(self):
+        if not self.server.web_token:
+            return True
+        header = self.headers.get("Authorization", "")
+        scheme, _, provided = header.partition(" ")
+        if scheme.lower() != "bearer" or not provided.strip():
+            self.reply(401, {"error": "Unauthorized"},
+                       extra_headers={"WWW-Authenticate": 'Bearer realm="facetide"'})
+            return False
+        if not secrets.compare_digest(
+            provided.strip().encode("utf-8"),
+            self.server.web_token.encode("utf-8"),
+        ):
+            self.reply(401, {"error": "Unauthorized"},
+                       extra_headers={"WWW-Authenticate": 'Bearer realm="facetide"'})
+            return False
+        return True
+
     def do_GET(self):
         if not self.allowed():
             return
         req = urlsplit(self.path)
+        if req.path == "/api/summary/v1" and self.server.summary_token is not None:
+            try:
+                return self.summary()
+            except OSError:
+                return self.reply(503, {"error": "Data source unavailable"})
+        if not self.authorized():
+            return
         try:
             if req.path == "/api/bootstrap":
                 return self.reply(200, {"token": self.server.token, "version": __version__,
@@ -155,12 +201,17 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if self.server.summary_token is None:
             return self.reply(404, {"error": "Not found"})
         auth = self.headers.get("Authorization", "")
-        if not secrets.compare_digest(auth.encode(), f"Bearer {self.server.summary_token}".encode()):
+        if not secrets.compare_digest(
+            auth.encode("utf-8"),
+            f"Bearer {self.server.summary_token}".encode("utf-8"),
+        ):
             return self.reply(401, {"error": "Unauthorized"})
         return self.reply(200, self.server.store.dashboard_summary())
 
     def do_POST(self):
         if not self.allowed():
+            return
+        if not self.authorized():
             return
         req = urlsplit(self.path)
         if req.path not in ("/api/goals", "/api/reviews", "/api/agent-draft", "/api/agent-confirm"):
@@ -168,8 +219,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip().rstrip("/").lower()
         if origin and origin not in self.server.allowed_origins:
             return self.reply(403, {"error": "Invalid origin"})
-        if not secrets.compare_digest(self.headers.get("X-Facetide-Token", ""),
-                                      self.server.token):
+        if not secrets.compare_digest(
+            self.headers.get("X-Facetide-Token", "").encode("utf-8"),
+            self.server.token.encode("utf-8"),
+        ):
             return self.reply(403, {"error": "Invalid session token"})
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return self.reply(415, {"error": "Expected JSON"})
@@ -236,7 +289,15 @@ class SummaryHandler(WorkbenchHandler):
 
 
 class SummaryServer(WorkbenchServer):
+    _require_web_token_for_non_loopback = False
+
     def __init__(self, address, store):
+        bind_host = address[0] if isinstance(address, tuple) and address else ""
+        summary = os.environ.get("FACETIDE_SUMMARY_TOKEN", "")
+        if not _is_loopback_bind(bind_host) and len(summary) < 24:
+            raise ValueError(
+                f"refusing to bind summary listener on non-loopback host {bind_host!r} without FACETIDE_SUMMARY_TOKEN"
+            )
         super().__init__(address, store)
         self.RequestHandlerClass = SummaryHandler
 
@@ -256,6 +317,8 @@ def build_parser():
     parser.add_argument("--host", default=os.environ.get("FACETIDE_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--web-token", default=None,
+                        help="operator bearer token (defaults to FACETIDE_WEB_TOKEN; required for non-loopback binds)")
     return parser
 
 
@@ -265,8 +328,14 @@ def main(argv=None):
     if not 1 <= args.port <= 65535:
         parser.error("port must be 1..65535")
     host = (args.host or "127.0.0.1").strip() or "127.0.0.1"
+    web_token = args.web_token if args.web_token is not None else os.environ.get("FACETIDE_WEB_TOKEN", "")
+    if not _is_loopback_bind(host) and not web_token.strip():
+        parser.error(
+            f"refusing to bind non-loopback host {host!r} without FACETIDE_WEB_TOKEN "
+            "(set FACETIDE_WEB_TOKEN / --web-token, or bind 127.0.0.1)"
+        )
     store = LifeStore()
-    server = WorkbenchServer((host, args.port), store)
+    server = WorkbenchServer((host, args.port), store, web_token=web_token)
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     url = f"http://{display_host}:{args.port}"
     print(f"Facetide local UI: {url} (bind {host}:{args.port})", file=sys.stderr)

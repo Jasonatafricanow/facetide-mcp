@@ -210,6 +210,95 @@ class WorkbenchTests(unittest.TestCase):
                 srv.server_close()
                 th.join(timeout=3)
 
+    def test_non_loopback_bind_fails_closed_without_web_token(self):
+        import io
+        import os
+        from contextlib import redirect_stderr
+        from unittest import mock
+        from facetide.web import main
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FACETIDE_WEB_TOKEN", None)
+            with self.assertRaises(ValueError):
+                WorkbenchServer(("0.0.0.0", 0), LifeStore(Path(self.folder.name) / "nonloop.sqlite3"))
+            with redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["--host", "0.0.0.0", "--no-browser"])
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_web_token_protects_all_ui_and_api_routes(self):
+        import os
+        from unittest import mock
+
+        token = "operator-secret-token-1234567890"
+        with mock.patch.dict(os.environ, {"FACETIDE_WEB_TOKEN": token}, clear=False):
+            srv = WorkbenchServer(("127.0.0.1", 0), LifeStore(Path(self.folder.name) / "auth.sqlite3"))
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                def req(method, path, body=None, hdrs=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+                    try:
+                        conn.request(method, path, body=None if body is None else json.dumps(body), headers=hdrs or {})
+                        r = conn.getresponse()
+                        return r.status, dict(r.getheaders()), r.read()
+                    finally:
+                        conn.close()
+
+                # Unauthenticated and wrong/non-ASCII bearer tokens are rejected on ALL routes
+                for route in ("/", "/app.js", "/api/bootstrap", "/api/snapshot", "/api/history"):
+                    status, hdrs, _ = req("GET", route)
+                    self.assertEqual(status, 401, route)
+                    self.assertIn("Bearer", hdrs.get("WWW-Authenticate", ""))
+                    self.assertEqual(req("GET", route, hdrs={"Authorization": "Bearer wrong"})[0], 401, route)
+                    self.assertEqual(req("GET", route, hdrs={"Authorization": "Bearer café"})[0], 401, route)
+
+                goal = {
+                    "title": "Walk 30m",
+                    "enough_condition": "Most days",
+                    "domain_ids": ["health"],
+                    "user_confirmed": True,
+                }
+                write_hdrs = {
+                    "Content-Type": "application/json",
+                    "X-Facetide-Token": srv.token,
+                    "Origin": f"http://127.0.0.1:{srv.server_port}",
+                }
+                self.assertEqual(req("POST", "/api/goals", goal, write_hdrs)[0], 401)
+
+                # Valid operator Bearer token grants access to UI, bootstrap, snapshot, and writes
+                auth_hdr = {"Authorization": f"Bearer {token}"}
+                self.assertEqual(req("GET", "/", hdrs=auth_hdr)[0], 200)
+                status, _, boot_raw = req("GET", "/api/bootstrap", hdrs=auth_hdr)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(boot_raw)["token"], srv.token)
+                self.assertEqual(req("GET", "/api/snapshot", hdrs=auth_hdr)[0], 200)
+                self.assertEqual(req("POST", "/api/goals", goal, {**write_hdrs, **auth_hdr})[0], 201)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=3)
+
+            # Non-loopback bind succeeds when FACETIDE_WEB_TOKEN is configured
+            nonloop = WorkbenchServer(("0.0.0.0", 0), LifeStore(Path(self.folder.name) / "nonloop_ok.sqlite3"))
+            nonloop.server_close()
+
+    def test_non_ascii_csrf_token_returns_403_cleanly(self):
+        goal = {
+            "title": "Walk 30m",
+            "enough_condition": "Most days",
+            "domain_ids": ["health"],
+            "user_confirmed": True,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "X-Facetide-Token": "café",
+            "Origin": f"http://127.0.0.1:{self.server.server_port}",
+        }
+        status, _, body = self.request("POST", "/api/goals", goal, headers)
+        self.assertEqual(status, 403)
+        self.assertIn(b"Invalid session token", body)
+
 
 if __name__ == "__main__":
     unittest.main()
