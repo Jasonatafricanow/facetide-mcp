@@ -1,26 +1,60 @@
 # Facetide MCP
 
-> Local-first personal life observation and periodic reflection MCP server with a 4-view web workbench, immutable SQLite history, and a compact 3-tool contract where the model drafts observations and only the user scores satisfaction.
+> Local-first personal life observation and periodic reflection MCP server (`v0.6.1`) with a 4-view local web workbench (`facetide-web`), immutable SQLite history, and a compact 3-tool contract where the host LLM drafts observations and only the human user scores satisfaction.
 
-## Core Design
+In the `Jasonatafricanow` 5-layer local-first personal AI stack (`L0`–`L4`), Facetide is an **L4 Cognitive Reflection Surface**. It runs completely standalone on one local SQLite database or composes read-only with L2 (`MR-Mem` via `POST /v1/export/memories`, `Statebar-mcp`) and L4 (`Nutrition-Tracker-MCP`), while exposing a read-only `GET /api/summary/v1` feed to `Agent-WorkBench`'s Life view.
+**Non-Goals**: Never computes an automatic happiness score or composite index, never writes back to `MR-Mem`, never copies raw chats or clinical records into its DB, requires zero daily check-ins or gamification, and is single-user local-only (not multi-tenant SaaS).
 
-- **Three default MCP tools**: `facetide_context` (read-only schema, goals, prior reviews), `facetide_draft` (stage 7 sourced life-domain observations + 2 narrative axes), and `facetide_confirm` (freeze explicit user-approved ratings 0–10 against the exact draft hash).
-- **Human authority**: Facetide never calculates an automatic happiness score, requires daily check-ins, or fabricates ratings from evidence.
-- **Local & auditable**: Single SQLite file shared between stdio MCP (`facetide-mcp`) and local web workbench (`facetide-web` on `http://127.0.0.1:8765`), zero telemetry.
-- **Optional read-only adapters**: Connects read-only to MR-Mem (`POST /v1/export/memories`) and Nutrition-Tracker-MCP reports.
+## Core Capabilities & Contract Surface
 
-## Quickstart & Registry
+- **Human-only scoring & immutable history**: Your host agent gathers upstream evidence and stages 7 life-domain observations (`career`, `finance`, `health`, `family`, `social`, `leisure`, `environment`) + 2 unscored narrative axes (`personal_growth`, `self_realization`). Only the user supplies optional 0–10 (half-point) ratings; confirmed reviews freeze the exact draft hash atomically (`LifeStore` in `src/facetide/core.py`) and revisions append via `revision_of` instead of overwriting.
+- **Compact 3-tool default MCP surface (`FACETIDE_TOOL_PROFILE=compact`, `src/facetide/server.py`)**:
+  - `facetide_context(period_start, period_end, history_limit=0)`: Read-only schema (on demand), goals, prior confirmed review (with frozen `approved_draft`), latest staged draft, and optional history.
+  - `facetide_draft(period_start, period_end, evidence, domains, axes, agent_note?)`: Validate and stage a sourced 7+2 handoff draft with explicit attribution (`agent_hypothesis` vs user-stated).
+  - `facetide_confirm(draft_id, expected_hash, domain_scores, user_confirmed, ...)`: Freeze explicit user-approved ratings and narratives against `expected_hash`.
+  - MCP prompt: `facetide_reflection_guide`. Opt-in flags: `FACETIDE_ENABLE_GOAL_TOOL=1` (`facetide_upsert_goal`); `FACETIDE_TOOL_PROFILE=legacy` (18 tools total: 3 compact + 15 legacy).
+- **Local web workbench & WorkBench Summary API (`src/facetide/web.py`)**: `facetide-web` (`127.0.0.1:8765`, 4 views: Overview, Review, Goals, Trajectory; non-loopback requires `FACETIDE_WEB_TOKEN` + `Host`/`Origin` allowlists). `GET /api/summary/v1` requires `FACETIDE_SUMMARY_TOKEN` (`>=24` chars) and never leaks drafts, notes, evidence refs, or conversation text.
+- **Registry & Trust**: PyPI [`facetide-mcp`](https://pypi.org/project/facetide-mcp/) · Official MCP Registry `io.github.Jasonatafricanow/facetide-mcp` (`ghcr.io/jasonatafricanow/facetide-mcp:0.6.1`) · [M8ven](https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp) · [Glama](https://glama.ai/mcp/servers/@Jasonatafricanow/facetide-mcp).
 
-- Install: `pip install facetide-mcp` (or `pip install git+https://github.com/Jasonatafricanow/facetide-mcp.git`)
-- Run stdio MCP: `facetide-mcp` (or `python -m facetide`)
-- Run web workbench: `facetide-web`
-- Official MCP Registry ID: `io.github.Jasonatafricanow/facetide-mcp`
-- M8ven Trust Index: https://m8ven.ai/mcp/jasonatafricanow/facetide-mcp
-- Glama Listing: https://glama.ai/mcp/servers/@Jasonatafricanow/facetide-mcp
+## Reading Guide (Start Here by Question)
+
+- **Authority Order**: `src/facetide/` source code → `tests/` & `pyproject.toml` → `ARCHITECTURE.md` & `AGENTS.md` → `docs/agent-handoff-v1.md` & `docs/REFERENCE.md` → early v0.1 / legacy specs.
+- Want the 1-page module dependency map, 3-tool contracts, and historical pitfalls? → Read [ARCHITECTURE.md](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/ARCHITECTURE.md).
+- Want strict coding invariants, non-loopback auth rules, and Ruff ratchets? → Read [AGENTS.md](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/AGENTS.md).
+- Want the normative 7+2 Agent Handoff v1 schema and host-agent ownership rules? → Read [docs/agent-handoff-v1.md](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/agent-handoff-v1.md) and [src/facetide/contract.py](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/src/facetide/contract.py).
+- Want MR-Mem v0.2 export adapter, JSONL bridge, Docker setup, or legacy migration? → Read [docs/REFERENCE.md](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/REFERENCE.md).
+- Want the 4-view UI or Agent-WorkBench `/api/summary/v1` payload contract? → Read [docs/product-workbench.md](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/product-workbench.md) and [docs/summary-v1.md](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/summary-v1.md).
+- **Do-Not-Confuse / Trap Warnings**:
+  - **Human-only scoring invariant**: Never infer or fabricate 0–10 ratings from evidence; missing evidence is `null`/omitted, never `0` or deterioration, and `user_confirmed` requires real user consent in the host UI.
+  - **Legacy compiler/state modules (`compiler.py`, `state.py`)**: Frozen compatibility code only (`FACETIDE_TOOL_PROFILE=legacy`); do **not** expand them or add a second LLM compiler—all semantic interpretation belongs to the host agent.
+  - **Retired `FACETIDE_MRMEM_DIR`**: Direct SQLite directory reads from MR-Mem were retired; use read-only `POST /v1/export/memories` (`FACETIDE_MRMEM_URL` + token).
+
+## Quickstart & Verification
+
+- Zero-install MCP stdio: `uvx facetide-mcp` (or `pip install facetide-mcp && facetide-mcp` / `python -m facetide`)
+- Local 4-view web workbench (`http://127.0.0.1:8765`): `facetide-web`
+- Offline verification (`81` Python unittest + `4` JS workbench tests + syntax & Ruff ratchet):
+  ```bash
+  python -m pip install -e .
+  python scripts/check_ruff_baseline.py
+  python -m unittest discover -s tests -v
+  node --check src/facetide/static/app.js && node --test tests/test_workbench.cjs
+  ```
 
 ## Documentation
 
 - [README](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/README.md)
 - [One-Page Architecture Map](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/ARCHITECTURE.md)
-- [Agent Handoff v1 Contract](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/agent-handoff-v1.md)
+- [Agent & Contributor Rules (AGENTS.md)](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/AGENTS.md)
+- [Full Reference (Adapters, JSONL, Docker & Legacy Profile)](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/REFERENCE.md)
+- [Agent Handoff v1 Normative Protocol](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/agent-handoff-v1.md)
 - [Product Workbench & MR-Mem Setup](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/product-workbench.md)
+- [Read-Only Summary API (`facetide.summary.v1`)](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/summary-v1.md)
+- [Core Evidence & Review Invariants](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/architecture.md)
+
+## Optional
+
+- [Legacy Semantic Assembly Spec (compatibility only)](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/semantic-assembly.md)
+- [Legacy Longitudinal State Spec (compatibility only)](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/docs/longitudinal-state.md)
+- [Sample Read-Only JSONL Evidence Bridge](https://github.com/Jasonatafricanow/facetide-mcp/blob/main/examples/evidence.jsonl)
+- [Portfolio Master Guide (Jasonatafricanow)](https://github.com/Jasonatafricanow/Jasonatafricanow/blob/main/llms.txt)

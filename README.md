@@ -1,5 +1,7 @@
 # Facetide
 
+[LLM Guide](llms.txt)
+
 [![PyPI](https://img.shields.io/pypi/v/facetide-mcp?style=flat-square&color=3775A9&logo=pypi&logoColor=white)](https://pypi.org/project/facetide-mcp/)
 [![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-Official-0A66C2?style=flat-square)](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Jasonatafricanow%2Ffacetide-mcp/versions/latest)
 [![Glama](https://img.shields.io/badge/Glama-Claimed%20%C2%B7%20License%20A-2563EB?style=flat-square)](https://glama.ai/mcp/servers/@Jasonatafricanow/facetide-mcp)
