@@ -4,7 +4,16 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../src/facetide/static/app.js'), 'utf8');
 
-function harness() {
+function makeStorage(seed = {}) {
+  const map = new Map(Object.entries(seed));
+  return {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+  };
+}
+
+function harness(opts = {}) {
   const fields = Object.fromEntries(['startDate', 'endDate', 'reviewConfirm', 'saveReview',
     'revisionNotice', 'stateReport', 'toast', 'goalCount', 'goalList'].map(id => [id, {
       value: '', checked: true, disabled: false, style: {},
@@ -12,13 +21,28 @@ function harness() {
     }]));
   fields.startDate.value = '2026-12-01'; fields.endDate.value = '2026-12-31';
   const requests = [];
+  const replaced = [];
+  const sessionStorage = opts.sessionStorage || makeStorage();
+  const localStorage = opts.localStorage || makeStorage();
+  const win = {
+    addEventListener() {},
+    sessionStorage,
+    localStorage,
+    location: opts.location || {pathname: '/', search: '', hash: ''},
+    history: {replaceState: (...args) => replaced.push(args)},
+  };
+  if (opts.prompt) win.prompt = opts.prompt;
   const context = vm.createContext({
     document: {getElementById: id => fields[id], querySelectorAll: () => []},
-    window: {addEventListener() {}}, setTimeout() {}, clearTimeout() {}, URLSearchParams,
-    fetch: async (...args) => {requests.push(args); throw Error('unexpected request');},
+    window: win, setTimeout() {}, clearTimeout() {}, URLSearchParams,
+    fetch: async (...args) => {
+      requests.push(args);
+      if (opts.fetch) return opts.fetch(...args);
+      throw Error('unexpected request');
+    },
   });
   vm.runInContext(source, context);
-  return {fields, requests, context};
+  return {fields, requests, replaced, sessionStorage, localStorage, context};
 }
 
 test('saving a changed period cannot confirm the cached draft', async () => {
@@ -58,4 +82,35 @@ test('persisted goal values are text, including unknown domain and status', () =
     updated_at:'2026-11-12',goal_id:attack}]};renderGoals()`, context);
   assert.ok(!fields.goalList.innerHTML.includes(attack));
   assert.equal((fields.goalList.innerHTML.match(/&lt;img/g)||[]).length, 6);
+});
+
+test('URL hash #token persists to sessionStorage, strips hash, and sends Bearer header', async () => {
+  const {context, requests, replaced, sessionStorage} = harness({
+    location: {pathname: '/', search: '?view=1', hash: '#token=op-secret-123'},
+    fetch: async () => ({ok: true, status: 200, json: async () => ({token: 'csrf-1'})}),
+  });
+  assert.equal(sessionStorage.getItem('facetide_web_token'), 'op-secret-123');
+  assert.deepEqual(replaced, [[null, '', '/?view=1']]);
+  const res = await vm.runInContext(`api('/api/bootstrap')`, context);
+  assert.equal(res.token, 'csrf-1');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][1].headers.Authorization, 'Bearer op-secret-123');
+});
+
+test('401 response prompts for FACETIDE_WEB_TOKEN and retries with Bearer header', async () => {
+  let calls = 0;
+  const {context, requests, sessionStorage} = harness({
+    prompt: () => '  prompted-secret  ',
+    fetch: async () => {
+      calls += 1;
+      if (calls === 1) return {ok: false, status: 401, json: async () => ({error: 'Unauthorized'})};
+      return {ok: true, status: 200, json: async () => ({token: 'csrf-2'})};
+    },
+  });
+  const res = await vm.runInContext(`api('/api/bootstrap')`, context);
+  assert.equal(res.token, 'csrf-2');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0][1].headers.Authorization, undefined);
+  assert.equal(requests[1][1].headers.Authorization, 'Bearer prompted-secret');
+  assert.equal(sessionStorage.getItem('facetide_web_token'), 'prompted-secret');
 });

@@ -155,6 +155,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if not self.allowed():
             return
         req = urlsplit(self.path)
+        if req.path in ASSETS:
+            name, mime = ASSETS[req.path]
+            try:
+                return self.reply(200, files("facetide").joinpath("static", name).read_bytes(), mime)
+            except OSError:
+                return self.reply(503, {"error": "Data source unavailable"})
         if req.path == "/api/summary/v1" and self.server.summary_token is not None:
             try:
                 return self.summary()
@@ -187,9 +193,6 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 q = parse_qs(req.query)
                 return self.reply(200, self.server.store.get_state_report(
                     q.get("start", [""])[0], q.get("end", [""])[0]))
-            if req.path in ASSETS:
-                name, mime = ASSETS[req.path]
-                return self.reply(200, files("facetide").joinpath("static", name).read_bytes(), mime)
             return self.reply(404, {"error": "Not found"})
         except (ValueError, TypeError) as exc:
             return self.reply(400, {"error": str(exc)})

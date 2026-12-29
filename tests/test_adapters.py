@@ -6,12 +6,19 @@ import os
 import tempfile
 import threading
 import unittest
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from facetide.adapters import CompositeSource, MrMemAmlSource, MrMemExportSource
+from facetide.adapters import (
+    CompositeSource,
+    MrMemAmlSource,
+    MrMemExportSource,
+    NutritionMcpSource,
+)
 from facetide.core import LifeStore, ValidationError
 from facetide.sources import JsonlSource
 
@@ -396,6 +403,175 @@ class AdapterTests(unittest.TestCase):
             store = LifeStore(db_path)
             self.assertIsInstance(store.source, CompositeSource)
             self.assertIsInstance(store.source.sources[0], MrMemExportSource)
+
+    def test_nutrition_mcp_primary_everyday_summary_contract(self):
+        report_7d = {
+            "data": {
+                "ok": True,
+                "fromDate": "2026-10-01",
+                "toDate": "2026-10-07",
+                "nutrition": {"avgCalories": 1950, "daysLogged": 6},
+                "health": {"latestWeightKg": 64.5},
+            }
+        }
+        report_30d = {
+            "ok": True,
+            "fromDate": "2026-10-01",
+            "toDate": "2026-10-30",
+            "nutrition": {"avgCalories": 2010},
+        }
+        outcomes = [
+            _mcp_result(report_7d, structured=True),
+            _mcp_result(report_30d, structured=False),
+        ]
+        rec, fake_http, fake_sess = _patch_nutrition_mcp(outcomes)
+        with (
+            patch.dict(os.environ, {"FACETIDE_NUTRITION_TOKEN": "nutri-tok"}),
+            patch("mcp.client.streamable_http.streamablehttp_client", fake_http),
+            patch("mcp.ClientSession", fake_sess),
+        ):
+            src = NutritionMcpSource("http://nutrition-mcp:3000/mcp", member_id="alice")
+            items_7, warn_7 = src.query("2026-10-01", "2026-10-07", frozenset({"health"}))
+            items_30, warn_30 = src.query("2026-10-01", "2026-10-30", frozenset({"health"}))
+
+        self.assertEqual(warn_7, [])
+        self.assertEqual(warn_30, [])
+        self.assertEqual(rec["url"], "http://nutrition-mcp:3000/mcp")
+        self.assertEqual(rec["headers"], {"Authorization": "Bearer nutri-tok"})
+        self.assertEqual(
+            rec["calls"],
+            [
+                ("nutrition_query", {"view": "summary", "period": "7d", "memberId": "alice"}),
+                ("nutrition_query", {"view": "summary", "period": "30d", "memberId": "alice"}),
+            ],
+        )
+        self.assertEqual(
+            [x["source_ref"] for x in items_7],
+            ["nutrition:alice:2026-10-01:2026-10-07", "health:alice:2026-10-01:2026-10-07"],
+        )
+        self.assertEqual([x["source_ref"] for x in items_30], ["nutrition:alice:2026-10-01:2026-10-30"])
+
+    def test_nutrition_mcp_legacy_compact_fallback_on_32602(self):
+        legacy_payload = {
+            "ok": True,
+            "fromDate": "2026-10-01",
+            "toDate": "2026-10-07",
+            "nutrition": {"avgCalories": 1880},
+        }
+        # Mode 1: MCP tool error result (isError=True with -32602 validation text)
+        outcomes_1 = [
+            _mcp_result(
+                text="MCP error -32602: Input validation error: Invalid arguments for tool nutrition_query",
+                is_error=True,
+            ),
+            _mcp_result(legacy_payload),
+        ]
+        rec_1, fake_http_1, fake_sess_1 = _patch_nutrition_mcp(outcomes_1)
+        with (
+            patch.dict(os.environ, {"FACETIDE_NUTRITION_TOKEN": "nutri-tok"}),
+            patch("mcp.client.streamable_http.streamablehttp_client", fake_http_1),
+            patch("mcp.ClientSession", fake_sess_1),
+        ):
+            src_1 = NutritionMcpSource("http://nutrition-mcp:3000/mcp", member_id="bob")
+            items_1, warn_1 = src_1.query("2026-10-01", "2026-10-07", frozenset({"health"}))
+
+        self.assertEqual(warn_1, [])
+        self.assertEqual(len(items_1), 1)
+        self.assertEqual(
+            rec_1["calls"],
+            [
+                ("nutrition_query", {"view": "summary", "period": "7d", "memberId": "bob"}),
+                ("nutrition_query", {"view": "report", "days": 7, "memberId": "bob"}),
+            ],
+        )
+
+        # Mode 2: Raised JSON-RPC -32602 exception from client session without memberId
+        outcomes_2 = [
+            RuntimeError("MCP error -32602: Invalid enum value for view"),
+            _mcp_result(legacy_payload),
+        ]
+        rec_2, fake_http_2, fake_sess_2 = _patch_nutrition_mcp(outcomes_2)
+        with (
+            patch.dict(os.environ, {"FACETIDE_NUTRITION_TOKEN": "nutri-tok"}),
+            patch("mcp.client.streamable_http.streamablehttp_client", fake_http_2),
+            patch("mcp.ClientSession", fake_sess_2),
+        ):
+            src_2 = NutritionMcpSource("http://nutrition-mcp:3000/mcp")
+            items_2, warn_2 = src_2.query("2026-10-01", "2026-10-07", frozenset({"health"}))
+
+        self.assertEqual(warn_2, [])
+        self.assertEqual([x["source_ref"] for x in items_2], ["nutrition:single:2026-10-01:2026-10-07"])
+        self.assertEqual(
+            rec_2["calls"],
+            [
+                ("nutrition_query", {"view": "summary", "period": "7d"}),
+                ("nutrition_query", {"view": "report", "days": 7}),
+            ],
+        )
+
+    def test_nutrition_mcp_non_schema_error_does_not_retry_legacy(self):
+        outcomes = [_mcp_result(text="Permission denied for member scope", is_error=True)]
+        rec, fake_http, fake_sess = _patch_nutrition_mcp(outcomes)
+        with (
+            patch.dict(os.environ, {"FACETIDE_NUTRITION_TOKEN": "nutri-tok"}),
+            patch("mcp.client.streamable_http.streamablehttp_client", fake_http),
+            patch("mcp.ClientSession", fake_sess),
+        ):
+            src = NutritionMcpSource("http://nutrition-mcp:3000/mcp", member_id="alice")
+            items, warnings = src.query("2026-10-01", "2026-10-07", frozenset({"health"}))
+
+        self.assertEqual(items, [])
+        self.assertEqual(len(rec["calls"]), 1)
+        self.assertTrue(any("Nutrition MCP report unavailable" in w for w in warnings))
+
+
+def _mcp_result(
+    payload: dict[str, Any] | None = None,
+    *,
+    text: str | None = None,
+    is_error: bool = False,
+    structured: bool = False,
+) -> Any:
+    raw = text if text is not None else json.dumps(payload or {})
+    content = [SimpleNamespace(type="text", text=raw)]
+    return SimpleNamespace(
+        isError=is_error,
+        content=content,
+        structuredContent=(payload if structured else None),
+    )
+
+
+def _patch_nutrition_mcp(outcomes: list[Any]):
+    recorded: dict[str, Any] = {"headers": None, "url": None, "calls": []}
+
+    @asynccontextmanager
+    async def fake_transport(url: str, headers: dict[str, str] | None = None):
+        recorded["url"] = url
+        recorded["headers"] = headers
+        yield ("reader", "writer", None)
+
+    class FakeSession:
+        def __init__(self, reader: Any, writer: Any) -> None:
+            self.reader = reader
+            self.writer = writer
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            return False
+
+        async def initialize(self) -> None:
+            return None
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            recorded["calls"].append((name, dict(arguments)))
+            nxt = outcomes.pop(0)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            return nxt
+
+    return recorded, fake_transport, FakeSession
 
 
 if __name__ == "__main__":

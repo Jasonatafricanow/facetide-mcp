@@ -412,6 +412,39 @@ class MrMemExportSource:
 MrMemAmlSource = MrMemExportSource
 
 
+def _nutrition_response_text(response: Any) -> str:
+    parts: list[str] = []
+    for part in getattr(response, "content", None) or ():
+        if getattr(part, "type", None) == "text" and isinstance(getattr(part, "text", None), str):
+            parts.append(part.text)
+    return "\n".join(parts)
+
+
+def _is_nutrition_arg_error(text: str) -> bool:
+    lowered = text.lower()
+    return any(
+        marker in lowered
+        for marker in ("-32602", "input validation", "invalid arguments", "invalid enum", "unsupported")
+    )
+
+
+def _extract_nutrition_payload(response: Any) -> dict[str, Any]:
+    payload = getattr(response, "structuredContent", None)
+    if not payload:
+        for part in getattr(response, "content", None) or ():
+            if getattr(part, "type", None) == "text":
+                try:
+                    payload = json.loads(part.text)
+                    break
+                except (ValueError, TypeError):
+                    pass
+    if isinstance(payload, dict) and "data" in payload and isinstance(payload["data"], dict):
+        payload = payload["data"]
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        raise ValueError("Nutrition MCP report response contract changed")
+    return payload
+
+
 class NutritionMcpSource:
     """Read-only, bounded recent 7/30-day summary from Nutrition-Tracker-MCP.
 
@@ -435,8 +468,20 @@ class NutritionMcpSource:
         self.member_id = member_id or None
         self.token_env = token_env
 
+    async def _call_nutrition_query(
+        self, session: Any, primary_args: dict[str, Any], legacy_args: dict[str, Any]
+    ) -> Any:
+        try:
+            response = await session.call_tool("nutrition_query", arguments=primary_args)
+        except Exception as exc:  # noqa: BLE001
+            if not _is_nutrition_arg_error(str(exc)):
+                raise
+            return await session.call_tool("nutrition_query", arguments=legacy_args)
+        if getattr(response, "isError", False) and _is_nutrition_arg_error(_nutrition_response_text(response)):
+            return await session.call_tool("nutrition_query", arguments=legacy_args)
+        return response
+
     async def _report(self, days):
-        import os
         import asyncio
         from mcp import ClientSession
         from mcp.client.streamable_http import streamablehttp_client
@@ -444,32 +489,21 @@ class NutritionMcpSource:
         token = os.environ.get(self.token_env)
         if not token:
             raise ValueError(f"Missing Nutrition MCP bearer token in {self.token_env}")
-        args = {"view": "report", "days": days}
+        primary_args: dict[str, Any] = {"view": "summary", "period": f"{days}d"}
+        legacy_args: dict[str, Any] = {"view": "report", "days": days}
         if self.member_id:
-            args["memberId"] = self.member_id
+            primary_args["memberId"] = self.member_id
+            legacy_args["memberId"] = self.member_id
         async with asyncio.timeout(18):
             async with streamablehttp_client(
                 self.url, headers={"Authorization": f"Bearer {token}"}
             ) as (reader, writer, _):
                 async with ClientSession(reader, writer) as session:
                     await session.initialize()
-                    response = await session.call_tool("nutrition_query", arguments=args)
+                    response = await self._call_nutrition_query(session, primary_args, legacy_args)
                 if response.isError:
                     raise ValueError("Nutrition MCP refused report query")
-                payload = response.structuredContent
-                if not payload:
-                    for part in response.content:
-                        if getattr(part, "type", None) == "text":
-                            try:
-                                payload = json.loads(part.text)
-                                break
-                            except (ValueError, TypeError):
-                                pass
-                if isinstance(payload, dict) and "data" in payload and isinstance(payload["data"], dict):
-                    payload = payload["data"]
-                if not isinstance(payload, dict) or payload.get("ok") is not True:
-                    raise ValueError("Nutrition MCP report response contract changed")
-                return payload
+                return _extract_nutrition_payload(response)
 
     def query(self, period_start, period_end, domains):
         import asyncio

@@ -239,19 +239,36 @@ class WorkbenchTests(unittest.TestCase):
                 def req(method, path, body=None, hdrs=None):
                     conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
                     try:
-                        conn.request(method, path, body=None if body is None else json.dumps(body), headers=hdrs or {})
+                        raw = None if body is None else json.dumps(body)
+                        conn.request(method, path, body=raw, headers=hdrs or {})
                         r = conn.getresponse()
                         return r.status, dict(r.getheaders()), r.read()
                     finally:
                         conn.close()
 
-                # Unauthenticated and wrong/non-ASCII bearer tokens are rejected on ALL routes
-                for route in ("/", "/app.js", "/api/bootstrap", "/api/snapshot", "/api/history"):
+                # Static shell ASSETS load without upfront Bearer header and never leak tokens/data
+                for asset in ("/", "/index.html", "/app.js", "/style.css"):
+                    status, _, asset_body = req("GET", asset)
+                    self.assertEqual(status, 200, asset)
+                    self.assertNotIn(srv.token.encode("utf-8"), asset_body)
+                    self.assertNotIn(token.encode("utf-8"), asset_body)
+
+                # Unauthenticated and wrong/non-ASCII bearer tokens are rejected on ALL data/API routes
+                api_routes = (
+                    "/api/bootstrap",
+                    "/api/snapshot",
+                    "/api/history",
+                    "/api/context?start=2026-11-01&end=2026-11-05",
+                    "/api/agent-context?start=2026-11-01&end=2026-11-05",
+                    "/api/state?start=2026-11-01&end=2026-11-05",
+                )
+                for route in api_routes:
                     status, hdrs, _ = req("GET", route)
                     self.assertEqual(status, 401, route)
                     self.assertIn("Bearer", hdrs.get("WWW-Authenticate", ""))
                     self.assertEqual(req("GET", route, hdrs={"Authorization": "Bearer wrong"})[0], 401, route)
                     self.assertEqual(req("GET", route, hdrs={"Authorization": "Bearer café"})[0], 401, route)
+                    self.assertEqual(req("GET", route, hdrs={"Authorization": "Basic dXNlcjpwYXNz"})[0], 401, route)
 
                 goal = {
                     "title": "Walk 30m",
@@ -266,13 +283,13 @@ class WorkbenchTests(unittest.TestCase):
                 }
                 self.assertEqual(req("POST", "/api/goals", goal, write_hdrs)[0], 401)
 
-                # Valid operator Bearer token grants access to UI, bootstrap, snapshot, and writes
+                # Valid operator Bearer token grants access to bootstrap, snapshot, history, and writes
                 auth_hdr = {"Authorization": f"Bearer {token}"}
-                self.assertEqual(req("GET", "/", hdrs=auth_hdr)[0], 200)
                 status, _, boot_raw = req("GET", "/api/bootstrap", hdrs=auth_hdr)
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(boot_raw)["token"], srv.token)
                 self.assertEqual(req("GET", "/api/snapshot", hdrs=auth_hdr)[0], 200)
+                self.assertEqual(req("GET", "/api/history", hdrs=auth_hdr)[0], 200)
                 self.assertEqual(req("POST", "/api/goals", goal, {**write_hdrs, **auth_hdr})[0], 201)
             finally:
                 srv.shutdown()

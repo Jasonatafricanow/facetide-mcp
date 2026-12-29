@@ -75,15 +75,18 @@ Database defaults to `~/.local/share/facetide/facetide.sqlite3` (override via `F
 }
 ```
 
-Container deployment (`Dockerfile`, non-root user `facetide`, default `facetide-web --no-browser --host 0.0.0.0 --port 8765`, override CMD `["facetide-mcp"]` for stdio):
+Container deployment (`Dockerfile`, non-root user `facetide`, default `facetide-web --no-browser --port 8765` binding `FACETIDE_HOST` / `127.0.0.1`; set `FACETIDE_HOST=0.0.0.0` + `FACETIDE_WEB_TOKEN` for mapped container ports, or override CMD `["facetide-mcp"]` for stdio):
 
 ```sh
 docker build -t facetide-mcp:0.6.1 .
 docker run -d --name facetide \
   -p 127.0.0.1:8766:8765 \
   -v facetide-data:/var/lib/facetide \
+  -e FACETIDE_HOST="0.0.0.0" \
+  -e FACETIDE_WEB_TOKEN="<web-token>" \
   -e FACETIDE_DB_PATH="/var/lib/facetide/facetide.sqlite3" \
   -e FACETIDE_MRMEM_URL="http://mr-mem:8765" \
+  -e FACETIDE_MRMEM_USER_ID="default" \
   -e FACETIDE_MRMEM_TOKEN="<token>" \
   -e FACETIDE_ALLOWED_HOSTS="127.0.0.1:8766,localhost:8766" \
   -e FACETIDE_ALLOWED_ORIGINS="" \
@@ -92,7 +95,7 @@ docker run -d --name facetide \
   facetide-mcp:0.6.1
 ```
 
-Key container env vars: `FACETIDE_DB_PATH`, `FACETIDE_MRMEM_URL`, `FACETIDE_ALLOWED_HOSTS`, `FACETIDE_ALLOWED_ORIGINS`, `FACETIDE_SUMMARY_LISTEN`, `FACETIDE_SUMMARY_TOKEN`, and `FACETIDE_ENABLE_GOAL_TOOL=1` (optional chat goal-edit tool).
+Key container env vars: `FACETIDE_HOST`, `FACETIDE_WEB_TOKEN`, `FACETIDE_DB_PATH`, `FACETIDE_MRMEM_URL`, `FACETIDE_MRMEM_USER_ID`, `FACETIDE_ALLOWED_HOSTS`, `FACETIDE_ALLOWED_ORIGINS`, `FACETIDE_SUMMARY_LISTEN`, `FACETIDE_SUMMARY_TOKEN`, and `FACETIDE_ENABLE_GOAL_TOOL=1` (optional chat goal-edit tool).
 
 ---
 

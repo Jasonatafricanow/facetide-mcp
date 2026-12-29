@@ -61,8 +61,11 @@ docker build -t facetide-mcp:0.6.1 .
 docker run -d --name facetide \
   -p 127.0.0.1:8766:8765 \
   -v facetide-data:/var/lib/facetide \
+  -e FACETIDE_HOST="0.0.0.0" \
+  -e FACETIDE_WEB_TOKEN="<web-token>" \
   -e FACETIDE_DB_PATH="/var/lib/facetide/facetide.sqlite3" \
   -e FACETIDE_MRMEM_URL="http://mr-mem:8765" \
+  -e FACETIDE_MRMEM_USER_ID="default" \
   -e FACETIDE_MRMEM_TOKEN="<token>" \
   -e FACETIDE_ALLOWED_HOSTS="127.0.0.1:8766,localhost:8766" \
   -e FACETIDE_SUMMARY_LISTEN="0.0.0.0:8768" \

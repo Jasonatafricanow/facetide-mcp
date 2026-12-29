@@ -16,6 +16,7 @@ USER facetide
 EXPOSE 8765 8768
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD python -c "import os, urllib.request; tok = os.environ.get('FACETIDE_WEB_TOKEN', '').strip(); hdrs = {'Authorization': f'Bearer {tok}'} if tok else {}; req = urllib.request.Request('http://127.0.0.1:8765/api/bootstrap', headers=hdrs); r = urllib.request.urlopen(req, timeout=3); assert r.status == 200"
-# Default binds loopback (127.0.0.1). For non-loopback binds (e.g. --host 0.0.0.0), set FACETIDE_WEB_TOKEN.
+# Default binds loopback (127.0.0.1) via FACETIDE_HOST; for container port mapping
+# (e.g. -p 127.0.0.1:8766:8765), set FACETIDE_HOST=0.0.0.0 and FACETIDE_WEB_TOKEN.
 # Override CMD with ["facetide-mcp"] for stdio MCP mode.
-CMD ["facetide-web", "--no-browser", "--host", "127.0.0.1", "--port", "8765"]
+CMD ["facetide-web", "--no-browser", "--port", "8765"]

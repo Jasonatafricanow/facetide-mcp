@@ -8,15 +8,55 @@ const domainMeta=[
  ['leisure','休息与玩','☼','恢复与没有用途的喜欢'],
  ['environment','家与环境','⌂','空间与日常物理系统']
 ];
-const state={token:'',snapshot:null,context:null,history:[],ratings:{},goalId:null,goalVersion:null,revisionOf:null};
+const WEB_TOKEN_KEY='facetide_web_token';
+function readInitialWebToken(){
+ try{
+  const win=typeof window!=='undefined'?window:null;
+  const loc=win?win.location:null;
+  if(loc&&typeof loc.hash==='string'&&loc.hash.length>1){
+   const params=new URLSearchParams(loc.hash.slice(1));
+   const hashTok=(params.get('token')||params.get('web_token')||'').trim();
+   if(hashTok){
+    try{win.sessionStorage?.setItem(WEB_TOKEN_KEY,hashTok)}catch{}
+    win.history?.replaceState?.(null,'',(loc.pathname||'/')+(loc.search||''));
+    return hashTok;
+   }
+  }
+  return (win?.sessionStorage?.getItem(WEB_TOKEN_KEY)||win?.localStorage?.getItem(WEB_TOKEN_KEY)||'').trim();
+ }catch{return ''}
+}
+const state={token:'',webToken:readInitialWebToken(),snapshot:null,context:null,history:[],ratings:{},goalId:null,goalVersion:null,revisionOf:null};
+function saveWebToken(tok){
+ const clean=String(tok||'').trim();
+ state.webToken=clean;
+ try{
+  const win=typeof window!=='undefined'?window:null;
+  if(clean)win?.sessionStorage?.setItem(WEB_TOKEN_KEY,clean);
+  else{win?.sessionStorage?.removeItem(WEB_TOKEN_KEY);win?.localStorage?.removeItem(WEB_TOKEN_KEY)}
+ }catch{}
+}
 const $=id=>document.getElementById(id);
 const escapeHtml=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dname=id=>domainMeta.find(d=>d[0]===id)?.[1]||id;
 let toastTimer;
 function toast(message,error=false){const node=$('toast');node.textContent=message;node.style.background=error?'#994c40':'#285a47';node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('show'),4000)}
 async function api(path,options={}){
- const response=await fetch(path,{cache:'no-store',...options,
-  headers:{...(options.method==='POST'?{'Content-Type':'application/json','X-Facetide-Token':state.token}:{}),...(options.headers||{})}});
+ const buildHeaders=()=>({
+  ...(state.webToken?{Authorization:'Bearer '+state.webToken}:{}),
+  ...(options.method==='POST'?{'Content-Type':'application/json','X-Facetide-Token':state.token}:{}),
+  ...(options.headers||{})
+ });
+ let response=await fetch(path,{cache:'no-store',...options,headers:buildHeaders()});
+ if(response.status===401&&typeof window!=='undefined'&&typeof window.prompt==='function'){
+  const entered=window.prompt('请输入工作台访问令牌（FACETIDE_WEB_TOKEN）：','');
+  if(entered&&entered.trim()){
+   saveWebToken(entered);
+   response=await fetch(path,{cache:'no-store',...options,headers:buildHeaders()});
+   if(response.status===401)saveWebToken('');
+  }else{
+   saveWebToken('');
+  }
+ }
  let body;try{body=await response.json()}catch{throw Error('无法解析本地服务响应')}
  if(!response.ok)throw Error(body.error||'操作失败');
  return body;
