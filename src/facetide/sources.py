@@ -7,25 +7,116 @@ Raw chat transcripts and health metrics never enter Facetide's database.
 from __future__ import annotations
 
 import json
+import os
 from contextlib import closing
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 KINDS = frozenset({"fact", "user_statement", "inference"})
 STATUSES = frozenset({"active", "superseded", "retracted"})
 CHANGES = frozenset({"new", "stable", "receding"})
 
 
-def calendar_date(value: str) -> str:
-    if not isinstance(value, str) or len(value) < 10:
+_FIXED_IANA_OFFSETS: dict[str, timedelta] = {
+    "ETC/UTC": timedelta(0),
+    "ETC/GMT": timedelta(0),
+    "GMT": timedelta(0),
+    "ASIA/SHANGHAI": timedelta(hours=8),
+    "ASIA/CHONGQING": timedelta(hours=8),
+    "ASIA/HARBIN": timedelta(hours=8),
+    "ASIA/HONG_KONG": timedelta(hours=8),
+    "ASIA/TAIPEI": timedelta(hours=8),
+    "ASIA/SINGAPORE": timedelta(hours=8),
+    "ASIA/TOKYO": timedelta(hours=9),
+    "ASIA/SEOUL": timedelta(hours=9),
+    "ASIA/KOLKATA": timedelta(hours=5, minutes=30),
+}
+
+
+def resolve_timezone(tz: str | tzinfo | None = None) -> tzinfo:
+    if isinstance(tz, tzinfo):
+        return tz
+    spec = (
+        tz if isinstance(tz, str) else os.environ.get("FACETIDE_TIMEZONE", "")
+    ).strip()
+    if not spec:
+        return datetime.now().astimezone().tzinfo or UTC
+    if spec.upper() in ("UTC", "Z"):
+        return UTC
+    if spec[0] in ("+", "-"):
+        try:
+            parsed_tz = datetime.fromisoformat(f"2000-01-01T00:00:00{spec}").tzinfo
+        except ValueError as exc:
+            raise ValueError(f"Invalid FACETIDE_TIMEZONE offset: {spec!r}") from exc
+        if parsed_tz is None:
+            raise ValueError(f"Invalid FACETIDE_TIMEZONE offset: {spec!r}")
+        return parsed_tz
+    try:
+        return ZoneInfo(spec)
+    except ZoneInfoNotFoundError as exc:
+        fixed = _FIXED_IANA_OFFSETS.get(spec.upper())
+        if fixed is not None:
+            return timezone(fixed, name=spec)
+        raise ValueError(f"Invalid FACETIDE_TIMEZONE: {spec!r}") from exc
+    except ValueError as exc:
+        raise ValueError(f"Invalid FACETIDE_TIMEZONE: {spec!r}") from exc
+
+
+def _parse_iso_instant(value: str, tz: str | tzinfo | None = None) -> tuple[date, datetime]:
+    if not isinstance(value, str) or not value or value != value.strip():
         raise ValueError("date must be ISO 8601")
-    day = date.fromisoformat(value[:10])
-    if value[:10] != day.isoformat():
+    eff_tz = resolve_timezone(tz)
+    if "T" not in value and "t" not in value and " " not in value:
+        if len(value) != 10:
+            raise ValueError("date must be ISO 8601")
+        day = date.fromisoformat(value)
+        if day.isoformat() != value:
+            raise ValueError("date must be ISO 8601")
+        instant = datetime.combine(day, time.min, tzinfo=eff_tz).astimezone(UTC)
+        return day, instant
+    if len(value) < 11 or value[4] != "-" or value[7] != "-":
         raise ValueError("date must be ISO 8601")
-    if len(value) > 10:
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
+    localized = (
+        parsed.replace(tzinfo=eff_tz)
+        if parsed.tzinfo is None
+        else parsed.astimezone(eff_tz)
+    )
+    return localized.date(), localized.astimezone(UTC)
+
+
+def calendar_date(value: str, tz: str | tzinfo | None = None) -> str:
+    day, _ = _parse_iso_instant(value, tz=tz)
     return day.isoformat()
+
+
+def occurred_sort_key(value: str, tz: str | tzinfo | None = None) -> datetime:
+    _, instant = _parse_iso_instant(value, tz=tz)
+    return instant
+
+
+def period_utc_bounds(
+    period_start: str,
+    period_end: str,
+    tz: str | tzinfo | None = None,
+) -> tuple[str, str]:
+    eff_tz = resolve_timezone(tz)
+    start_day = date.fromisoformat(period_start)
+    end_day = date.fromisoformat(period_end)
+    if start_day.isoformat() != period_start or end_day.isoformat() != period_end:
+        raise ValueError("period bounds must be YYYY-MM-DD")
+    start_utc = datetime.combine(start_day, time.min, tzinfo=eff_tz).astimezone(UTC)
+    end_utc = datetime.combine(
+        end_day, time(23, 59, 59, 999999), tzinfo=eff_tz
+    ).astimezone(UTC)
+    start_fmt = (
+        start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if start_utc.microsecond == 0
+        else start_utc.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    )
+    return start_fmt, end_utc.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def normalize_evidence(row: dict, domains: frozenset[str]) -> dict:
@@ -99,7 +190,13 @@ class JsonlSource:
                         warnings.append(f"line {line_number}: {exc}")
         items = [item for item in latest.values()
                  if period_start <= calendar_date(item["occurred_at"]) <= period_end]
-        items.sort(key=lambda item: (item["occurred_at"], item["source_type"], item["source_ref"]))
+        items.sort(
+            key=lambda item: (
+                occurred_sort_key(item["occurred_at"]),
+                item["source_type"],
+                item["source_ref"],
+            )
+        )
         return items, warnings
 
 

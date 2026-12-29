@@ -15,9 +15,12 @@ import urllib.parse
 import urllib.request
 from typing import Any, Iterable
 
-from .sources import calendar_date, normalize_evidence
+from .sources import calendar_date, normalize_evidence, occurred_sort_key, period_utc_bounds
 
 _MAX_EXPORT_LIMIT = 200
+_TRUESPAN_MAX_BLOCKS = 2000
+_TRUESPAN_MAX_SESSION_WINDOWS = 100
+_HEALTH_CACHE: dict[str, dict[str, Any]] = {}
 _CONTAINER_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -101,6 +104,41 @@ class _FallbackMrMemHttpClient:
         if _is_local_or_private_host(hostname):
             handlers.append(urllib.request.ProxyHandler({}))
         self._opener = urllib.request.build_opener(*handlers)
+
+    def get_json(
+        self,
+        path: str,
+        *,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            headers=headers,
+            method="GET",
+        )
+        try:
+            with self._opener.open(req, timeout=min(self.timeout, 5.0)) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except OSError:
+                err_body = str(exc.reason)
+            finally:
+                exc.close()
+            raise _HttpStatusError(exc.code, f"HTTP {exc.code} from {path}: {err_body}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise OSError(f"request to {path} failed: {exc}") from exc
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid JSON response from {path}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"expected JSON object from {path}")
+        return parsed
 
     def post_json(
         self,
@@ -197,7 +235,9 @@ class CompositeSource:
                         warnings.append(f"Duplicate evidence reference ignored: {ident}")
             except Exception as exc:
                 warnings.append(f"{type(source).__name__} unavailable: {exc}")
-        records.sort(key=lambda x: (x["occurred_at"], x["source_type"], x["source_ref"]))
+        records.sort(
+            key=lambda x: (occurred_sort_key(x["occurred_at"]), x["source_type"], x["source_ref"])
+        )
         return records, warnings[:40]
 
 
@@ -250,7 +290,10 @@ class MrMemExportSource:
         self._injected_client = client
         self._sdk_client: Any | None = None
         self._fallback_client: _FallbackMrMemHttpClient | None = None
-        self._truespan_mode = False
+        cached_health = _HEALTH_CACHE.get(self.url) if client is None else None
+        self._truespan_mode = bool(
+            cached_health and cached_health.get("engine_mode") == "truespan_v41"
+        )
 
         if client is None:
             self._init_transport()
@@ -334,37 +377,96 @@ class MrMemExportSource:
             token=resolved_token,
         )
 
+    def _probe_health(self, token: str | None) -> dict[str, Any] | None:
+        cached = _HEALTH_CACHE.get(self.url)
+        if cached is not None:
+            if cached.get("engine_mode") == "truespan_v41":
+                self._truespan_mode = True
+            return cached
+        if self._fallback_client is None:
+            return None
+        try:
+            health = self._fallback_client.get_json("/health", token=token)
+        except (_HttpStatusError, OSError, ValueError):
+            return None
+        _HEALTH_CACHE[self.url] = health
+        if health.get("engine_mode") == "truespan_v41":
+            self._truespan_mode = True
+        return health
+
+    def _check_truespan_isolation(self, health: dict[str, Any] | None) -> str | None:
+        if not isinstance(health, dict):
+            return None
+        iso = health.get("tenant_isolation")
+        if iso is not None and iso != "per_user":
+            return (
+                f"MR-Mem tenant_isolation is {iso!r} (requires 'per_user'); "
+                "refusing shared-store export to prevent cross-user memory leakage"
+            )
+        return None
+
     def _query_truespan(
         self, period_start: str, period_end: str, domains: Any
     ) -> tuple[list[dict[str, Any]], list[str]]:
         assert self._fallback_client is not None
         token = self._resolve_token()
+        health = self._probe_health(token)
+        iso_err = self._check_truespan_isolation(health)
+        if iso_err is not None:
+            return [], [iso_err]
+
+        start_utc, end_utc = period_utc_bounds(period_start, period_end)
+        req_max_blocks = min(_TRUESPAN_MAX_BLOCKS, max(1, self.max_items + 1))
         try:
             tl_resp = self._fallback_client.post_json(
                 "/v1/memory/export_timeline",
                 {
                     "user_id": self.user_id,
-                    "start_ts": f"{period_start}T00:00:00Z",
-                    "end_ts": f"{period_end}T23:59:59Z",
+                    "start_ts": start_utc,
+                    "end_ts": end_utc,
                     "include_spans": False,
                     "include_stretches": False,
                     "include_project_tree": False,
-                    "max_blocks": min(2000, max(1, self.max_items + 1)),
+                    "max_blocks": req_max_blocks,
                 },
                 token=token,
             )
-        except Exception as exc:  # noqa: BLE001
+        except (_HttpStatusError, OSError, ValueError) as exc:
             return [], [f"MR-Mem export service unavailable: {exc}"]
         if not isinstance(tl_resp, dict) or not isinstance(tl_resp.get("blocks"), list):
             return [], ["MR-Mem export service unavailable: malformed timeline response"]
 
+        resp_iso = tl_resp.get("tenant_isolation")
+        if resp_iso is not None and resp_iso != "per_user":
+            return [], [
+                f"MR-Mem tenant_isolation is {resp_iso!r} (requires 'per_user'); "
+                "refusing shared-store export to prevent cross-user memory leakage"
+            ]
+        resp_uid = tl_resp.get("user_id")
+        if isinstance(resp_uid, str) and resp_uid.strip() and resp_uid.strip() != self.user_id:
+            return [], ["MR-Mem timeline response user_id mismatch; refusing unverified payload"]
+
+        blocks = tl_resp["blocks"]
         records, warnings, covered_spans = _collect_truespan_blocks(
-            tl_resp["blocks"], period_start, period_end, domains
+            blocks, period_start, period_end, domains, expected_user_id=self.user_id
         )
+        if tl_resp.get("truncated") is True or len(blocks) >= _TRUESPAN_MAX_BLOCKS:
+            warnings.append(
+                f"MR-Mem timeline reached {_TRUESPAN_MAX_BLOCKS}-block export ceiling; "
+                "narrow the review period"
+            )
         self._append_truespan_warm_turns(
-            records, warnings, covered_spans, period_start, period_end, domains, token
+            records,
+            warnings,
+            covered_spans,
+            period_start,
+            period_end,
+            start_utc,
+            end_utc,
+            domains,
+            token,
         )
-        records.sort(key=lambda x: (x["occurred_at"], x["source_ref"]))
+        records.sort(key=lambda x: (occurred_sort_key(x["occurred_at"]), x["source_ref"]))
         if len(records) > self.max_items:
             records = records[: self.max_items]
             warnings.append(f"MR-Mem evidence capped at {self.max_items}; use a narrower period")
@@ -377,20 +479,23 @@ class MrMemExportSource:
         covered_spans: set[str],
         period_start: str,
         period_end: str,
+        start_utc: str,
+        end_utc: str,
         domains: Any,
         token: str | None,
     ) -> None:
         assert self._fallback_client is not None
+        ss_limit = min(_TRUESPAN_MAX_SESSION_WINDOWS, max(1, self.max_items + 1))
         try:
             ss_resp = self._fallback_client.post_json(
                 "/v1/memory/session_search",
                 {
                     "user_id": self.user_id,
-                    "time_from": period_start,
-                    "time_to": period_end,
+                    "time_from": start_utc,
+                    "time_to": end_utc,
                     "roles": ["user"],
                     "context_turns": 0,
-                    "limit": min(100, max(1, self.max_items + 1)),
+                    "limit": ss_limit,
                     "max_chars": 64000,
                 },
                 token=token,
@@ -400,16 +505,27 @@ class MrMemExportSource:
                 return
             warnings.append(f"MR-Mem warm span recall unavailable: {exc}")
             return
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, ValueError) as exc:
             warnings.append(f"MR-Mem warm span recall unavailable: {exc}")
             return
         _collect_truespan_turns(
-            ss_resp, records, warnings, covered_spans, period_start, period_end, domains
+            ss_resp,
+            records,
+            warnings,
+            covered_spans,
+            period_start,
+            period_end,
+            domains,
+            expected_user_id=self.user_id,
+            window_limit=ss_limit,
         )
 
     def query(self, period_start, period_end, domains):
-        if self._injected_client is None and self._truespan_mode:
-            return self._query_truespan(period_start, period_end, domains)
+        if self._injected_client is None:
+            if not self._truespan_mode:
+                self._probe_health(self._resolve_token())
+            if self._truespan_mode:
+                return self._query_truespan(period_start, period_end, domains)
 
         records: list[dict[str, Any]] = []
         warnings: list[str] = []
@@ -431,6 +547,7 @@ class MrMemExportSource:
                     and getattr(exc, "status_code", None) == 404
                 ):
                     self._truespan_mode = True
+                    _HEALTH_CACHE.setdefault(self.url, {"engine_mode": "truespan_v41"})
                     return self._query_truespan(period_start, period_end, domains)
                 return [], [f"MR-Mem export service unavailable: {exc}"]
 
@@ -454,7 +571,11 @@ class MrMemExportSource:
                     if not (period_start <= day <= period_end):
                         continue
                     lifecycle = mem.get("lifecycle", "")
-                    status = "active" if lifecycle == "active" else "retracted"
+                    status = (
+                        "active"
+                        if lifecycle == "active"
+                        else ("superseded" if lifecycle == "superseded" else "retracted")
+                    )
                     raw_attributes = mem.get("attributes") or {}
                     attributes = (
                         raw_attributes
@@ -506,7 +627,7 @@ class MrMemExportSource:
             if not more_on_server:
                 break
 
-        records.sort(key=lambda x: (x["occurred_at"], x["source_ref"]))
+        records.sort(key=lambda x: (occurred_sort_key(x["occurred_at"]), x["source_ref"]))
         if capped:
             warnings.append(
                 f"MR-Mem evidence capped at {self.max_items}; use a narrower period"
@@ -549,7 +670,13 @@ def _truespan_block_to_item(
     text = blk.get("text", "")
     if not isinstance(text, str) or not text.strip():
         return None
-    retracted = bool(blk.get("updated_by") or blk.get("contradicted_by"))
+    if blk.get("forgets") or str(blk.get("lifecycle") or "").lower() in ("archived", "invalidated"):
+        status = "retracted"
+    elif blk.get("updated_by"):
+        status = "superseded"
+    else:
+        # Active blocks (including conflicted blocks carrying contradicted_by) remain active.
+        status = "active"
     return normalize_evidence(
         {
             "source_type": "mrmem",
@@ -558,7 +685,7 @@ def _truespan_block_to_item(
             "known_at": known_at,
             "domain_ids": _match_truespan_domains(blk.get("facets"), domains),
             "evidence_kind": "inference",
-            "resolution_status": "retracted" if retracted else "active",
+            "resolution_status": status,
             "change": None,
             "summary": text[:500],
         },
@@ -567,7 +694,12 @@ def _truespan_block_to_item(
 
 
 def _collect_truespan_blocks(
-    blocks: list[Any], period_start: str, period_end: str, domains: Any
+    blocks: list[Any],
+    period_start: str,
+    period_end: str,
+    domains: Any,
+    *,
+    expected_user_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], set[str]]:
     records: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -576,6 +708,15 @@ def _collect_truespan_blocks(
         try:
             if not isinstance(blk, dict):
                 raise ValueError("timeline block entry must be an object")
+            blk_uid = blk.get("user_id")
+            if (
+                expected_user_id
+                and isinstance(blk_uid, str)
+                and blk_uid.strip()
+                and blk_uid.strip() != expected_user_id
+            ):
+                warnings.append(f"Skipped cross-user MR-Mem block {blk.get('global_id', idx + 1)}")
+                continue
             for sid in blk.get("spans") or ():
                 if isinstance(sid, str) and sid:
                     covered_spans.add(sid)
@@ -628,6 +769,38 @@ def _truespan_turn_to_item(
     )
 
 
+def _iter_verified_window_turns(
+    windows: list[Any],
+    expected_user_id: str | None,
+    warnings: list[str],
+) -> Iterable[dict[str, Any]]:
+    for win in windows:
+        if not isinstance(win, dict):
+            continue
+        win_uid = win.get("user_id")
+        if (
+            expected_user_id
+            and isinstance(win_uid, str)
+            and win_uid.strip()
+            and win_uid.strip() != expected_user_id
+        ):
+            warnings.append("Skipped cross-user MR-Mem session window")
+            continue
+        for turn in win.get("turns") or ():
+            if not isinstance(turn, dict):
+                continue
+            turn_uid = turn.get("user_id")
+            if (
+                expected_user_id
+                and isinstance(turn_uid, str)
+                and turn_uid.strip()
+                and turn_uid.strip() != expected_user_id
+            ):
+                warnings.append("Skipped cross-user MR-Mem warm turn")
+                continue
+            yield turn
+
+
 def _collect_truespan_turns(
     ss_resp: Any,
     records: list[dict[str, Any]],
@@ -636,26 +809,40 @@ def _collect_truespan_turns(
     period_start: str,
     period_end: str,
     domains: Any,
+    *,
+    expected_user_id: str | None = None,
+    window_limit: int = _TRUESPAN_MAX_SESSION_WINDOWS,
 ) -> None:
     if not isinstance(ss_resp, dict) or not isinstance(ss_resp.get("windows"), list):
         return
+    resp_uid = ss_resp.get("user_id")
+    if (
+        expected_user_id
+        and isinstance(resp_uid, str)
+        and resp_uid.strip()
+        and resp_uid.strip() != expected_user_id
+    ):
+        warnings.append("MR-Mem session_search response user_id mismatch; skipped warm turns")
+        return
+    windows = ss_resp["windows"]
+    eff_limit = min(_TRUESPAN_MAX_SESSION_WINDOWS, window_limit)
+    if ss_resp.get("truncated") is True or len(windows) >= eff_limit:
+        warnings.append(
+            f"MR-Mem warm session recall reached {eff_limit}-window limit; "
+            "narrow the review period"
+        )
     seen_refs = {r["source_ref"] for r in records}
-    for win in ss_resp["windows"]:
-        if not isinstance(win, dict):
-            continue
-        for turn in win.get("turns") or ():
-            try:
-                if not isinstance(turn, dict):
-                    continue
-                item = _truespan_turn_to_item(
-                    turn, covered_spans, period_start, period_end, domains
-                )
-                if item is not None and item["source_ref"] not in seen_refs:
-                    seen_refs.add(item["source_ref"])
-                    records.append(item)
-            except (ValueError, KeyError, TypeError) as exc:
-                if len(warnings) < 30:
-                    warnings.append(f"MR-Mem turn: {exc}")
+    for turn in _iter_verified_window_turns(windows, expected_user_id, warnings):
+        try:
+            item = _truespan_turn_to_item(
+                turn, covered_spans, period_start, period_end, domains
+            )
+            if item is not None and item["source_ref"] not in seen_refs:
+                seen_refs.add(item["source_ref"])
+                records.append(item)
+        except (ValueError, KeyError, TypeError) as exc:
+            if len(warnings) < 30:
+                warnings.append(f"MR-Mem turn: {exc}")
 
 
 def _nutrition_response_text(response: Any) -> str:
@@ -755,55 +942,89 @@ class NutritionMcpSource:
         import asyncio
         import concurrent.futures
         from datetime import date
-        days = (date.fromisoformat(period_end) - date.fromisoformat(period_start)).days + 1
+
+        p_start = date.fromisoformat(period_start)
+        p_end = date.fromisoformat(period_end)
+        days = (p_end - p_start).days + 1
         if days <= 0:
             raise ValueError("invalid report period")
         if days > 30:
             return [], ["Nutrition MCP only supports recent 7/30-day reports, not long-range history"]
-        report_days = 7 if days <= 7 else 30
+        # Upstream Nutrition MCP exposes rolling 7d and 30d reports only.
+        # Request 30d only when the review covers >= 30 days; for 7..29 days (e.g. 14d biweekly),
+        # request the bounded 7d rolling summary so its coverage fits inside the requested period.
+        report_days = 30 if days >= 30 else 7
         try:
             # A separate event loop avoids collision with an async MCP host.
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 report = pool.submit(lambda: asyncio.run(self._report(report_days))).result(timeout=35)
-        except Exception as exc:
-            return [], [f"Nutrition MCP report unavailable: {type(exc).__name__}"]
+        except Exception as exc:  # noqa: BLE001
+            detail = str(exc).strip()[:160]
+            suffix = f": {detail}" if detail else ""
+            return [], [f"Nutrition MCP report unavailable ({type(exc).__name__}){suffix}"]
         try:
             from_date = calendar_date(report["fromDate"])
             to_date = calendar_date(report["toDate"])
-            if from_date > to_date:
+            f_day = date.fromisoformat(from_date)
+            t_day = date.fromisoformat(to_date)
+            if f_day > t_day:
                 raise ValueError("invalid source range")
-            if from_date < period_start or to_date > period_end:
+            rep_span = (t_day - f_day).days + 1
+            tz_shifted = (
+                days >= rep_span
+                and abs((p_start - f_day).days) <= 1
+                and abs((p_end - t_day).days) <= 1
+                and (from_date < period_start or to_date > period_end)
+            )
+            if not tz_shifted and (from_date < period_start or to_date > period_end):
                 return [], [
                     f"Nutrition report covers {from_date}..{to_date}; requested {period_start}..{period_end}. "
                     "No partial-window statistics inferred."
                 ]
+            warnings: list[str] = []
+            if tz_shifted:
+                warnings.append(
+                    f"Aligned Nutrition {rep_span}-day rolling report ({from_date}..{to_date}) "
+                    f"across timezone boundary for {period_start}..{period_end}"
+                )
+            elif days > rep_span:
+                warnings.append(
+                    f"Nutrition MCP provides rolling 7/30-day summaries; attached recent "
+                    f"{rep_span}-day bounded report ({from_date}..{to_date}) within {period_start}..{period_end}"
+                )
+            eff_occurred_at = min(max(to_date, period_start), period_end)
             details = [("nutrition", report.get("nutrition")), ("health", report.get("health"))]
             result = []
-            # This is the observed reporting window, not a verified report
-            # publication timestamp. Avoid fabricating a fresh known_at value
-            # on every retrieval (which would invalidate semantic projections).
             now = None
             for category, values in details:
                 if not isinstance(values, dict):
                     continue
-                # Bounded, factual coverage and quantities only. Do not generate
-                # wellness scores or treat unrecorded days as zeros.
                 fields = []
                 for label, value in values.items():
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         fields.append(f"{label}: {value}")
                 if not fields:
                     continue
-                summary = (f"Nutrition MCP {category} {from_date}..{to_date} "
-                           f"({report_days}-day rolling report): " + "; ".join(fields))
-                result.append(normalize_evidence({
-                    "source_type": "nutrition-mcp",
-                    "source_ref": f"{category}:{self.member_id or 'single'}:{from_date}:{to_date}",
-                    "occurred_at": to_date, "known_at": now,
-                    "domain_ids": ["health"], "evidence_kind": "fact",
-                    "resolution_status": "active", "change": None,
-                    "summary": summary[:500]
-                }, domains))
-            return result, []
+                summary = (
+                    f"Nutrition MCP {category} {from_date}..{to_date} "
+                    f"({report_days}-day rolling report): " + "; ".join(fields)
+                )
+                result.append(
+                    normalize_evidence(
+                        {
+                            "source_type": "nutrition-mcp",
+                            "source_ref": f"{category}:{self.member_id or 'single'}:{from_date}:{to_date}",
+                            "occurred_at": eff_occurred_at,
+                            "known_at": now,
+                            "domain_ids": ["health"],
+                            "evidence_kind": "fact",
+                            "resolution_status": "active",
+                            "change": None,
+                            "summary": summary[:500],
+                        },
+                        domains,
+                    )
+                )
+            return result, warnings
         except (ValueError, KeyError, TypeError) as exc:
             return [], [f"Nutrition report invalid: {exc}"]

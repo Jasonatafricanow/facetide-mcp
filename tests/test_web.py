@@ -401,3 +401,49 @@ class AgentHandoffHttpTests(unittest.TestCase):
         status, confirmed = self.post("/api/agent-confirm", {**base, "user_confirmed": True})
         self.assertEqual(status, 201)
         self.assertEqual(confirmed["review"]["domain_scores"], {"health": 3})
+
+    def test_agent_confirm_persists_change_band_evidence_refs_and_sqlite_503(self):
+        import sqlite3
+        from unittest import mock
+
+        _, staged = self.post("/api/agent-draft", payload())
+        change_band = {
+            "new": ["Started morning walk"],
+            "stable": ["Consistent 7.5h sleep"],
+            "receding": ["Late caffeine"],
+        }
+        evidence_refs = [{"source_type": "statebar", "source_ref": "state-1"}]
+        status, confirmed = self.post(
+            "/api/agent-confirm",
+            {
+                "draft_id": staged["draft_id"],
+                "expected_hash": staged["draft_hash"],
+                "domain_scores": {},
+                "change_band": change_band,
+                "evidence_refs": evidence_refs,
+                "user_confirmed": True,
+            },
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(confirmed["review"]["change_band"], change_band)
+        saved_refs = [
+            {"source_type": r["source_type"], "source_ref": r["source_ref"]}
+            for r in confirmed["review"]["evidence_refs"]
+        ]
+        self.assertEqual(saved_refs, evidence_refs)
+        _, snap = self.get("/api/snapshot")
+        self.assertEqual(snap["latest_review"]["change_band"], change_band)
+        self.assertEqual(
+            [
+                {"source_type": r["source_type"], "source_ref": r["source_ref"]}
+                for r in snap["latest_review"]["evidence_refs"]
+            ],
+            evidence_refs,
+        )
+
+        with mock.patch.object(
+            self.server.store, "get_snapshot", side_effect=sqlite3.OperationalError("database is locked")
+        ):
+            err_status, err_body = self.get("/api/snapshot")
+        self.assertEqual(err_status, 503)
+        self.assertIn("unavailable", err_body["error"].lower())

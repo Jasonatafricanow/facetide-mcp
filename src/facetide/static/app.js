@@ -270,7 +270,8 @@ async function saveReview(){
    if(draft){
      const approved={
        draft_id:draft.draft_id,expected_hash:draft.draft_hash,
-       domain_scores:state.ratings,user_confirmed:true,
+       domain_scores:state.ratings,change_band:data.change_band,
+       evidence_refs:refs,user_confirmed:true,
        personal_growth:$('growthInput').value,self_realization:$('realizationInput').value,
        user_notes:$('reviewNote').value
      };

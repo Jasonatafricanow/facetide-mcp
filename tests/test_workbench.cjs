@@ -114,3 +114,52 @@ test('401 response prompts for FACETIDE_WEB_TOKEN and retries with Bearer header
   assert.equal(requests[1][1].headers.Authorization, 'Bearer prompted-secret');
   assert.equal(sessionStorage.getItem('facetide_web_token'), 'prompted-secret');
 });
+
+test('saveReview with active agent draft forwards change_band and checked evidence_refs to /api/agent-confirm', async () => {
+  const extraIds = ['changeNew', 'changeStable', 'changeReceding', 'growthInput', 'realizationInput', 'reviewNote'];
+  const {context, fields, requests} = harness({
+    fetch: async (url) => {
+      if (url === '/api/agent-confirm') {
+        return {ok: true, status: 201, json: async () => ({approved_draft_id: 'dr_1'})};
+      }
+      return {ok: true, status: 200, json: async () => ({goals: [], history: []})};
+    },
+  });
+  for (const id of extraIds) {
+    fields[id] = {value: '', checked: false, disabled: false, style: {}, classList: {add() {}, remove() {}}};
+  }
+  fields.changeNew.value = '晨间散步\n';
+  fields.changeStable.value = '规律作息';
+  fields.changeReceding.value = '深夜咖啡';
+  fields.growthInput.value = '更有边界感';
+  vm.runInContext(`
+    state.token = 'csrf-tok';
+    state.ratings = {health: 8};
+    state.context = {
+      period_start: '2026-12-01',
+      period_end: '2026-12-31',
+      evidence: [
+        {source_type: 'mrmem', source_ref: 'N1'},
+        {source_type: 'journal', source_ref: 'J2'}
+      ],
+      agent_handoff: {draft: {draft_id: 'dr_1', draft_hash: 'h'.repeat(64)}}
+    };
+    document.querySelectorAll = (sel) => sel === '#evidenceList input:checked'
+      ? [{dataset: {evidence: '1'}}]
+      : [];
+    reload = async () => {};
+    nav = () => {};
+  `, context);
+  await vm.runInContext('saveReview()', context);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], '/api/agent-confirm');
+  const sent = JSON.parse(requests[0][1].body);
+  assert.deepEqual(sent.change_band, {
+    new: ['晨间散步'],
+    stable: ['规律作息'],
+    receding: ['深夜咖啡'],
+  });
+  assert.deepEqual(sent.evidence_refs, [{source_type: 'journal', source_ref: 'J2'}]);
+  assert.equal(sent.personal_growth, '更有边界感');
+  assert.equal(sent.user_confirmed, true);
+});

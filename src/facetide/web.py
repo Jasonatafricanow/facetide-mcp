@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import sys
 import threading
 import webbrowser
@@ -159,12 +160,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             name, mime = ASSETS[req.path]
             try:
                 return self.reply(200, files("facetide").joinpath("static", name).read_bytes(), mime)
-            except OSError:
+            except (OSError, sqlite3.Error):
                 return self.reply(503, {"error": "Data source unavailable"})
         if req.path == "/api/summary/v1" and self.server.summary_token is not None:
             try:
                 return self.summary()
-            except OSError:
+            except (OSError, sqlite3.Error):
                 return self.reply(503, {"error": "Data source unavailable"})
         if not self.authorized():
             return
@@ -196,7 +197,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": "Not found"})
         except (ValueError, TypeError) as exc:
             return self.reply(400, {"error": str(exc)})
-        except OSError:
+        except (OSError, sqlite3.Error):
             return self.reply(503, {"error": "Data source unavailable"})
 
     def summary(self):
@@ -209,6 +210,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             f"Bearer {self.server.summary_token}".encode("utf-8"),
         ):
             return self.reply(401, {"error": "Unauthorized"})
+        if urlsplit(self.path).query:
+            return self.reply(400, {"error": "Query parameters are not allowed"})
         return self.reply(200, self.server.store.dashboard_summary())
 
     def do_POST(self):
@@ -249,6 +252,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 result = self.server.store.stage_agent_review(**body)
             elif req.path == "/api/agent-confirm":
                 allowed = {"draft_id", "expected_hash", "domain_scores", "user_confirmed",
+                           "change_band", "evidence_refs",
                            "personal_growth", "self_realization", "user_notes", "revision_of"}
                 if set(body) - allowed:
                     raise ValidationError("Unknown agent confirmation fields")
@@ -267,7 +271,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return self.reply(409, {"error": str(exc)})
         except (ValueError, TypeError, KeyError) as exc:
             return self.reply(400, {"error": str(exc)})
-        except OSError:
+        except (OSError, sqlite3.Error):
             return self.reply(503, {"error": "Data source unavailable"})
 
 
@@ -282,7 +286,7 @@ class SummaryHandler(WorkbenchHandler):
             return self.reply(404, {"error": "Not found"})
         try:
             return self.summary()
-        except OSError:
+        except (OSError, sqlite3.Error):
             return self.reply(503, {"error": "Data source unavailable"})
 
     def do_POST(self):
@@ -348,6 +352,11 @@ def main(argv=None):
         side = SummaryServer(listen, store)
         threading.Thread(target=side.serve_forever, daemon=True).start()
         print(f"Facetide summary listener: {listen[0]}:{side.server_port}", file=sys.stderr)
+    elif listen and not server.summary_token:
+        print(
+            "Warning: FACETIDE_SUMMARY_LISTEN ignored because FACETIDE_SUMMARY_TOKEN is unset or < 24 characters",
+            file=sys.stderr,
+        )
     if not args.no_browser:
         webbrowser.open(url)
     try:

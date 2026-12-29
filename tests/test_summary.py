@@ -94,6 +94,12 @@ class SummaryApi(unittest.TestCase):
                          [("Sleep before 1am", "building", ["health"])])
         self.assertNotIn("indicators", goals[0])
 
+    def test_rejects_query_parameters_on_summary_v1(self):
+        self.start()
+        status, body = self.get(path="/api/summary/v1?include_notes=1")
+        self.assertEqual(status, 400)
+        self.assertIn("query parameters", body["error"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

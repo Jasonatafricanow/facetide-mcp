@@ -46,6 +46,26 @@ class NutritionAdapterTests(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertIn("No partial-window", warnings[0])
 
+    def test_biweekly_14d_period_uses_bounded_7d_rolling_report_and_tz_shift(self):
+        # 14-day review requests bounded 7d report (not 30d) so coverage fits inside period
+        source_14 = FakeNutrition({
+            **self.data(), "fromDate": "2026-11-08", "toDate": "2026-11-14"
+        })
+        rows_14, warn_14 = source_14.query("2026-11-01", "2026-11-14", frozenset({"health"}))
+        self.assertEqual(source_14.asked_days, [7])
+        self.assertEqual(len(rows_14), 2)
+        self.assertTrue(any("attached recent 7-day bounded report" in w for w in warn_14))
+
+        # +-1 day UTC container morning shift for a 7-day review aligns cleanly
+        source_tz = FakeNutrition({
+            **self.data(), "fromDate": "2026-11-01", "toDate": "2026-11-07"
+        })
+        rows_tz, warn_tz = source_tz.query("2026-11-02", "2026-11-08", frozenset({"health"}))
+        self.assertEqual(source_tz.asked_days, [7])
+        self.assertEqual(len(rows_tz), 2)
+        self.assertTrue(all(r["occurred_at"] == "2026-11-07" for r in rows_tz))
+        self.assertTrue(any("across timezone boundary" in w for w in warn_tz))
+
     def test_long_range_is_not_implicitly_covered(self):
         source = FakeNutrition(self.data())
         rows, warnings = source.query("2026-01-01", "2026-11-05", frozenset({"health"}))

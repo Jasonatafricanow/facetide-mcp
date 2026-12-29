@@ -12,8 +12,9 @@ import hashlib
 import json
 import uuid
 
-from .core import DOMAINS, SCORE_SCALE, Conflict, NotFound, ValidationError, _period, _utc_now
 from .contract import HANDOFF_SCHEMA
+from .core import DOMAINS, SCORE_SCALE, Conflict, NotFound, ValidationError, _period, _utc_now
+from .sources import calendar_date, occurred_sort_key
 
 AXES = ("personal_growth", "self_realization")
 COVERAGE = {"observed", "partial", "unknown"}
@@ -32,21 +33,12 @@ def _text(value, label, limit=800):
 
 
 def _date(value, label):
-    from datetime import date
     if not isinstance(value, str):
         raise ValidationError(f"{label} needs YYYY-MM-DD")
     try:
-        parsed = date.fromisoformat(value[:10])
+        calendar_date(value)
     except ValueError as exc:
         raise ValidationError(f"Invalid {label}") from exc
-    if value[:10] != parsed.isoformat():
-        raise ValidationError(f"Invalid {label}")
-    if len(value) > 10:
-        from datetime import datetime
-        try:
-            datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise ValidationError(f"Invalid ISO timestamp for {label}") from exc
     return value
 
 
@@ -56,6 +48,12 @@ def _refs(refs, sources, label):
     if any(not isinstance(x, str) or x not in sources for x in refs) or len(set(refs)) != len(refs):
         raise ValidationError(f"{label} must reference unique evidence IDs from the handoff")
     return list(refs)
+
+
+def _precedes(until: str, day: str) -> bool:
+    if len(until) > 10 and len(day) > 10:
+        return occurred_sort_key(until) < occurred_sort_key(day)
+    return calendar_date(until) < calendar_date(day)
 
 
 def _validate_evidence(items):
@@ -76,7 +74,7 @@ def _validate_evidence(items):
         until = item.get("valid_until")
         if until is not None:
             _date(until, "valid_until")
-            if until[:10] < day[:10]:
+            if _precedes(until, day):
                 raise ValidationError("valid_until cannot precede occurred_at")
         status = item.get("status", "unknown")
         kind = item.get("kind", "model_inference")
@@ -283,7 +281,7 @@ class AgentHandoff:
 
     def confirm(self, draft_id, expected_hash, domain_scores, user_confirmed,
                 user_notes="", personal_growth=None, self_realization=None,
-                revision_of=None):
+                revision_of=None, change_band=None, evidence_refs=None):
         if user_confirmed is not True:
             raise ValidationError("Explicit user confirmation required")
         with self.store._connection() as db:
@@ -299,12 +297,30 @@ class AgentHandoff:
         realization = next(a for a in body["axes"] if a["axis"] == "self_realization")
         growth_text = growth["narrative"] if personal_growth is None else personal_growth
         realization_text = realization["narrative"] if self_realization is None else self_realization
+        draft_evidence = [
+            {
+                "source_type": ev["provider"],
+                "source_ref": ev["source_ref"],
+                "occurred_at": ev["occurred_at"],
+                "known_at": ev.get("known_at"),
+                "domain_ids": [],
+                "evidence_kind": (
+                    "user_statement"
+                    if ev.get("kind") == "user_statement"
+                    else ("inference" if ev.get("kind") == "model_inference" else "fact")
+                ),
+            }
+            for ev in body.get("evidence") or ()
+            if isinstance(ev, dict) and ev.get("status") == "active"
+        ]
         with self.store._connection() as db:
             review = self.store.save_review(
                 period_start=body["period_start"], period_end=body["period_end"],
-                domain_scores=domain_scores, user_confirmed=True, user_notes=user_notes,
+                domain_scores=domain_scores, user_confirmed=True,
+                change_band=change_band, evidence_refs=evidence_refs,
+                user_notes=user_notes,
                 personal_growth=growth_text, self_realization=realization_text,
-                revision_of=revision_of, _db=db,
+                revision_of=revision_of, _db=db, _draft_evidence=draft_evidence,
             )
             db.execute(
                 """INSERT INTO agent_review_links(review_id,draft_id,draft_hash)

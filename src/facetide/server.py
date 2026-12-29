@@ -82,6 +82,8 @@ def facetide_confirm(
     personal_growth: str | None = None,
     self_realization: str | None = None,
     revision_of: str | None = None,
+    change_band: dict[str, list[str]] | None = None,
+    evidence_refs: list[dict[str, str]] | None = None,
 ) -> dict:
     """Freeze an explicitly user-approved draft, their ratings and narrative.
 
@@ -95,6 +97,7 @@ def facetide_confirm(
         domain_scores=domain_scores, user_confirmed=user_confirmed,
         user_notes=user_notes, personal_growth=personal_growth,
         self_realization=self_realization, revision_of=revision_of,
+        change_band=change_band, evidence_refs=evidence_refs,
     )
 
 
@@ -235,6 +238,8 @@ def facetide_confirm_agent_review(
     domain_scores: dict[str, float], user_confirmed: bool,
     user_notes: str = "", personal_growth: str | None = None,
     self_realization: str | None = None, revision_of: str | None = None,
+    change_band: dict[str, list[str]] | None = None,
+    evidence_refs: list[dict[str, str]] | None = None,
 ) -> dict:
     """Freeze the explicitly user-approved 7+2 draft and their OWN ratings.
 
@@ -246,7 +251,8 @@ def facetide_confirm_agent_review(
         draft_id=draft_id, expected_hash=expected_hash,
         domain_scores=domain_scores, user_confirmed=user_confirmed,
         user_notes=user_notes, personal_growth=personal_growth,
-        self_realization=self_realization, revision_of=revision_of)
+        self_realization=self_realization, revision_of=revision_of,
+        change_band=change_band, evidence_refs=evidence_refs)
 
 
 @_legacy_tool(annotations=ToolAnnotations(

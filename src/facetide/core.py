@@ -489,11 +489,14 @@ class LifeStore:
                              domain_scores: dict[str, float], user_confirmed: bool,
                              user_notes: str = "", personal_growth: str | None = None,
                              self_realization: str | None = None,
-                             revision_of: str | None = None) -> dict:
+                             revision_of: str | None = None,
+                             change_band: dict[str, list[str]] | None = None,
+                             evidence_refs: list[dict[str, str]] | None = None) -> dict:
         from .handoff import AgentHandoff
         return AgentHandoff(self).confirm(
             draft_id, expected_hash, domain_scores, user_confirmed,
-            user_notes, personal_growth, self_realization, revision_of)
+            user_notes, personal_growth, self_realization, revision_of,
+            change_band=change_band, evidence_refs=evidence_refs)
 
     def prepare_review(self, period_start: str, period_end: str) -> dict:
         """Project existing memory/metrics into seven evidence cards and two narrative axes.
@@ -535,6 +538,68 @@ class LifeStore:
             )
         }
 
+    def _select_evidence_refs(
+        self,
+        period_start: str,
+        period_end: str,
+        refs: list[dict[str, str]],
+        draft_evidence: list[dict] | None,
+    ) -> list[dict]:
+        from .compiler import SemanticAssembler, digest, refkey
+
+        available, _ = SemanticAssembler(self)._items(period_start, period_end)
+        by_ref = {refkey(x): x for x in available if x["resolution_status"] == "active"}
+        revoked = {refkey(x) for x in available if x["resolution_status"] != "active"}
+        draft_by_ref = {}
+        for item in draft_evidence or ():
+            key = refkey(item)
+            if key not in by_ref and key not in revoked:
+                draft_by_ref[key] = item
+        with self._connection() as db:
+            compiled = SemanticAssembler(self)._annotations(db)
+        selected, seen = [], set()
+        for ref in refs:
+            if not isinstance(ref, dict):
+                raise ValidationError("evidence_refs items must be objects")
+            key = (ref.get("source_type"), ref.get("source_ref"))
+            if key not in by_ref and key not in draft_by_ref:
+                raise ValidationError(f"Evidence missing, revoked or out of range: {key}")
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in by_ref:
+                item = by_ref[key]
+                selected_item = {
+                    k: item[k]
+                    for k in (
+                        "source_type",
+                        "source_ref",
+                        "occurred_at",
+                        "known_at",
+                        "domain_ids",
+                        "evidence_kind",
+                    )
+                }
+                annotation = compiled.get(key)
+                if annotation and annotation["source_hash"] == digest(item):
+                    selected_item["domain_ids"] = json.loads(annotation["domains_json"])
+                    selected_item["classification"] = "agent_compiled"
+                else:
+                    selected_item["classification"] = "source_tagged"
+            else:
+                item = draft_by_ref[key]
+                selected_item = {
+                    "source_type": item["source_type"],
+                    "source_ref": item["source_ref"],
+                    "occurred_at": item["occurred_at"],
+                    "known_at": item.get("known_at"),
+                    "domain_ids": list(item.get("domain_ids") or ()),
+                    "evidence_kind": item["evidence_kind"],
+                    "classification": "host_attested",
+                }
+            selected.append(selected_item)
+        return selected
+
     def save_review(self, *, period_start: str, period_end: str,
                     domain_scores: dict[str, float],
                     user_confirmed: bool = False,
@@ -542,7 +607,7 @@ class LifeStore:
                     evidence_refs: list[dict[str, str]] | None = None,
                     personal_growth: str = "", self_realization: str = "",
                     user_notes: str = "", revision_of: str | None = None,
-                    _db=None) -> dict:
+                    _db=None, _draft_evidence: list[dict] | None = None) -> dict:
         if user_confirmed is not True:
             raise ValidationError("Review scores and interpretation require user confirmation")
         _period(period_start, period_end)
@@ -559,36 +624,13 @@ class LifeStore:
             for key, lines in changes.items()
         ):
             raise ValidationError("change_band must map new/stable/receding to short strings")
+        changes = {key: [line.strip() for line in lines] for key, lines in changes.items() if lines}
         if not domain_scores and not any((personal_growth, self_realization, user_notes, changes)):
             raise ValidationError("Cannot save an empty review")
         refs = evidence_refs if evidence_refs is not None else []
         if not isinstance(refs, list):
             raise ValidationError("evidence_refs must be a list")
-        from .compiler import SemanticAssembler, refkey, digest
-        available, _ = SemanticAssembler(self)._items(period_start, period_end)
-        by_ref = {refkey(x): x for x in available if x["resolution_status"] == "active"}
-        with self._connection() as db:
-            compiled = SemanticAssembler(self)._annotations(db)
-        selected, seen = [], set()
-        for ref in refs:
-            if not isinstance(ref, dict):
-                raise ValidationError("evidence_refs items must be objects")
-            key = (ref.get("source_type"), ref.get("source_ref"))
-            if key not in by_ref:
-                raise ValidationError(f"Evidence missing, revoked or out of range: {key}")
-            if key not in seen:
-                item = by_ref[key]
-                selected_item = {k: item[k] for k in (
-                    "source_type", "source_ref", "occurred_at", "known_at",
-                    "domain_ids", "evidence_kind")}
-                annotation = compiled.get(key)
-                if annotation and annotation["source_hash"] == digest(item):
-                    selected_item["domain_ids"] = json.loads(annotation["domains_json"])
-                    selected_item["classification"] = "agent_compiled"
-                else:
-                    selected_item["classification"] = "source_tagged"
-                selected.append(selected_item)
-                seen.add(key)
+        selected = self._select_evidence_refs(period_start, period_end, refs, _draft_evidence)
         with (nullcontext(_db) if _db is not None else self._connection()) as db:
             if revision_of:
                 prior = db.execute("SELECT period_start,period_end FROM reviews WHERE id=?",

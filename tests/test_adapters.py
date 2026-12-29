@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 from facetide.adapters import (
+    _HEALTH_CACHE,
     CompositeSource,
     MrMemAmlSource,
     MrMemExportSource,
@@ -173,8 +174,10 @@ def _mem(
 
 class AdapterTests(unittest.TestCase):
     def setUp(self):
+        _HEALTH_CACHE.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(_HEALTH_CACHE.clear)
         self.root = Path(self.tmp.name)
 
     def test_scope_lifecycle_forgotten_and_time_given_contract(self):
@@ -263,7 +266,7 @@ class AdapterTests(unittest.TestCase):
         items, warnings = source.query("2026-10-01", "2026-10-31", frozenset({"health"}))
         self.assertEqual(warnings, [])
         self.assertEqual([x["source_ref"] for x in items], ["good"])
-        self.assertEqual(items[0]["resolution_status"], "retracted")
+        self.assertEqual(items[0]["resolution_status"], "superseded")
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(fake.calls[0]["policy_profile"], "production_assistant")
 
@@ -535,8 +538,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual([x["source_ref"] for x in items], ["N1", "N2", "span:M3"])
         by_ref = {x["source_ref"]: x for x in items}
-        # N1 was superseded via updated_by -> retracted; N2 active with facets
-        self.assertEqual(by_ref["N1"]["resolution_status"], "retracted")
+        # N1 was updated via updated_by -> superseded; N2 active with facets
+        self.assertEqual(by_ref["N1"]["resolution_status"], "superseded")
         self.assertEqual(by_ref["N2"]["resolution_status"], "active")
         self.assertEqual(by_ref["N2"]["domain_ids"], ["health", "leisure"])
         self.assertEqual(by_ref["N2"]["evidence_kind"], "inference")
@@ -559,6 +562,191 @@ class AdapterTests(unittest.TestCase):
             srv.paths,
             ["/v1/memory/export_timeline", "/v1/memory/session_search"],
         )
+
+    def test_truespan_health_cache_isolation_timezone_and_ceilings(self):
+        state: dict[str, Any] = {
+            "isolation": "shared",
+            "truncated_tl": False,
+            "truncated_ss": False,
+            "paths": [],
+            "bodies": {},
+        }
+
+        class HealthTrueSpanHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send(self, code: int, payload: dict[str, Any]) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                state["paths"].append(("GET", self.path))
+                if self.path == "/health":
+                    return self._send(
+                        200,
+                        {
+                            "ok": True,
+                            "engine_mode": "truespan_v41",
+                            "tenant_isolation": state["isolation"],
+                        },
+                    )
+                return self._send(404, {"error": "not found"})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                state["paths"].append(("POST", self.path))
+                state["bodies"][self.path] = body
+                if self.path == "/v1/memory/export_timeline":
+                    return self._send(
+                        200,
+                        {
+                            "engine_mode": "truespan_v41",
+                            "tenant_isolation": state["isolation"],
+                            "user_id": "alice",
+                            "truncated": state["truncated_tl"],
+                            "blocks": [
+                                # 02:30+08:00 on Dec 24 stored as Dec 23 18:30Z
+                                {
+                                    "global_id": "N_EARLY",
+                                    "user_id": "alice",
+                                    "text": "Late-night reflection at 02:30 Beijing time",
+                                    "timestamp": "2026-12-23T18:30:00Z",
+                                    "facets": ["health"],
+                                    "spans": ["S1"],
+                                    "updated_by": [],
+                                    "contradicted_by": ["N_CONFLICT"],
+                                },
+                                # 09:00+08:00 (=01:00Z) must sort BEFORE 02:00Z
+                                {
+                                    "global_id": "N_PLUS8",
+                                    "user_id": "alice",
+                                    "text": "Morning tea at 09:00+08:00",
+                                    "timestamp": "2026-12-24T09:00:00+08:00",
+                                    "facets": ["leisure"],
+                                    "spans": ["S2"],
+                                    "updated_by": ["N_CONFLICT"],
+                                    "contradicted_by": [],
+                                },
+                                {
+                                    "global_id": "N_CONFLICT",
+                                    "user_id": "alice",
+                                    "text": "10:00 Beijing time (02:00Z) updated block",
+                                    "timestamp": "2026-12-24T02:00:00Z",
+                                    "facets": ["health"],
+                                    "spans": ["S3"],
+                                    "updated_by": [],
+                                    "contradicted_by": ["N_EARLY"],
+                                },
+                                {
+                                    "global_id": "N_CROSS_USER",
+                                    "user_id": "bob",
+                                    "text": "Bob secret block",
+                                    "timestamp": "2026-12-24T03:00:00Z",
+                                    "facets": ["health"],
+                                    "spans": ["SBOB"],
+                                },
+                            ],
+                        },
+                    )
+                if self.path == "/v1/memory/session_search":
+                    return self._send(
+                        200,
+                        {
+                            "engine_mode": "truespan_v41",
+                            "user_id": "alice",
+                            "truncated": state["truncated_ss"],
+                            "windows": [
+                                {
+                                    "session_id": "w_bob",
+                                    "user_id": "bob",
+                                    "turns": [
+                                        {
+                                            "msg_id": "MBOB",
+                                            "role": "user",
+                                            "timestamp": "2026-12-24T03:00:00Z",
+                                            "text": "Bob secret turn",
+                                            "span_ids": ["SBOB"],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "session_id": "w_alice",
+                                    "user_id": "alice",
+                                    "turns": [
+                                        {
+                                            "msg_id": "M_WARM",
+                                            "user_id": "alice",
+                                            "role": "user",
+                                            "timestamp": "2026-12-23T17:00:00Z",
+                                            "text": "01:00+08:00 warm user turn on Dec 24",
+                                            "span_ids": ["S_WARM"],
+                                        }
+                                    ],
+                                },
+                            ],
+                        },
+                    )
+                return self._send(404, {"error": "not found"})
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), HealthTrueSpanHandler)
+        th = threading.Thread(target=httpd.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        url = f"http://127.0.0.1:{httpd.server_port}"
+
+        # 1. Shared tenant_isolation fails closed without hitting /v1/export/memories or leaking data
+        src_shared = MrMemExportSource(url, "alice", token="tok")
+        items_sh, warn_sh = src_shared.query("2026-12-24", "2026-12-24", frozenset({"health", "leisure"}))
+        self.assertEqual(items_sh, [])
+        self.assertTrue(any("tenant_isolation" in w for w in warn_sh))
+        self.assertNotIn(("POST", "/v1/export/memories"), state["paths"])
+
+        # 2. Switch to per_user + Asia/Shanghai timezone + truncation warnings
+        _HEALTH_CACHE.clear()
+        state["paths"].clear()
+        state["isolation"] = "per_user"
+        state["truncated_tl"] = True
+        state["truncated_ss"] = True
+        with patch.dict(os.environ, {"FACETIDE_TIMEZONE": "Asia/Shanghai"}):
+            src_1 = MrMemExportSource(url, "alice", token="tok")
+            items_1, warn_1 = src_1.query("2026-12-24", "2026-12-24", frozenset({"health", "leisure"}))
+            # Fresh instance reuses _HEALTH_CACHE without another GET /health or 404 probe
+            state["paths"].clear()
+            src_2 = MrMemExportSource(url, "alice", token="tok")
+            items_2, _ = src_2.query("2026-12-24", "2026-12-24", frozenset({"health", "leisure"}))
+
+        self.assertEqual(len(items_1), 4)
+        self.assertEqual(len(items_2), 4)
+        # Second instance went straight to export_timeline + session_search (zero /health or /v1/export/memories)
+        self.assertEqual(
+            state["paths"],
+            [("POST", "/v1/memory/export_timeline"), ("POST", "/v1/memory/session_search")],
+        )
+        # Exact UTC bounds for 2026-12-24 in Asia/Shanghai (+08:00)
+        self.assertEqual(state["bodies"]["/v1/memory/export_timeline"]["start_ts"], "2026-12-23T16:00:00Z")
+        self.assertEqual(state["bodies"]["/v1/memory/export_timeline"]["end_ts"], "2026-12-24T15:59:59.999999Z")
+        self.assertEqual(state["bodies"]["/v1/memory/session_search"]["time_from"], "2026-12-23T16:00:00Z")
+        self.assertEqual(state["bodies"]["/v1/memory/session_search"]["time_to"], "2026-12-24T15:59:59.999999Z")
+        # Chronological UTC order: 17:00Z -> 18:30Z -> 09:00+08 (=01:00Z) -> 02:00Z
+        self.assertEqual(
+            [x["source_ref"] for x in items_1],
+            ["span:M_WARM", "N_EARLY", "N_PLUS8", "N_CONFLICT"],
+        )
+        by_ref = {x["source_ref"]: x for x in items_1}
+        # contradicted_by stays active; updated_by becomes superseded; Bob's records never appear
+        self.assertEqual(by_ref["N_EARLY"]["resolution_status"], "active")
+        self.assertEqual(by_ref["N_CONFLICT"]["resolution_status"], "active")
+        self.assertEqual(by_ref["N_PLUS8"]["resolution_status"], "superseded")
+        self.assertNotIn("N_CROSS_USER", by_ref)
+        self.assertNotIn("span:MBOB", by_ref)
+        self.assertTrue(any("2000-block export ceiling" in w for w in warn_1))
+        self.assertTrue(any("100-window limit" in w for w in warn_1))
 
 
 class _StubTrueSpanServer:
