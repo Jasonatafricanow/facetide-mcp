@@ -78,8 +78,14 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise OSError(f"HTTP redirects are forbidden (status {code})")
 
 
+class _HttpStatusError(RuntimeError):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+
+
 class _FallbackMrMemHttpClient:
-    """Zero-dependency stdlib HTTP transport matching MR-Mem v0.2 /v1/export/memories."""
+    """Zero-dependency stdlib HTTP transport for MR-Mem TrueSpan v4.1+ & legacy v0.2 export."""
 
     def __init__(
         self,
@@ -95,6 +101,49 @@ class _FallbackMrMemHttpClient:
         if _is_local_or_private_host(hostname):
             handlers.append(urllib.request.ProxyHandler({}))
         self._opener = urllib.request.build_opener(*handlers)
+
+    def post_json(
+        self,
+        path: str,
+        body: dict[str, Any],
+        *,
+        token: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {
+            "Accept": "application/json",
+            "Content-Type": "application/json; charset=utf-8",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                err_body = str(exc.reason)
+            finally:
+                exc.close()
+            raise _HttpStatusError(exc.code, f"HTTP {exc.code} from {path}: {err_body}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise OSError(f"request to {path} failed: {exc}") from exc
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid JSON response from {path}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"expected JSON object from {path}")
+        return parsed
 
     def export_memories(
         self,
@@ -120,39 +169,12 @@ class _FallbackMrMemHttpClient:
             body["occurred_from"] = occurred_from
         if occurred_to is not None:
             body["occurred_to"] = occurred_to
-        headers: dict[str, str] = {
-            "Accept": "application/json",
-            "Content-Type": "application/json; charset=utf-8",
-            "X-MRMem-Policy-Profile": policy_profile,
-        }
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(
-            f"{self.base_url}/v1/export/memories",
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
+        return self.post_json(
+            "/v1/export/memories",
+            body,
+            token=token,
+            extra_headers={"X-MRMem-Policy-Profile": policy_profile},
         )
-        try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            try:
-                err_body = exc.read().decode("utf-8", errors="replace")[:300]
-            except Exception:
-                err_body = str(exc.reason)
-            finally:
-                exc.close()
-            raise RuntimeError(f"HTTP {exc.code} from /v1/export/memories: {err_body}") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise OSError(f"request to /v1/export/memories failed: {exc}") from exc
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError("invalid JSON response from /v1/export/memories") from exc
-        if not isinstance(parsed, dict):
-            raise ValueError("expected JSON object from /v1/export/memories")
-        return parsed
 
 
 class CompositeSource:
@@ -228,6 +250,7 @@ class MrMemExportSource:
         self._injected_client = client
         self._sdk_client: Any | None = None
         self._fallback_client: _FallbackMrMemHttpClient | None = None
+        self._truespan_mode = False
 
         if client is None:
             self._init_transport()
@@ -243,12 +266,12 @@ class MrMemExportSource:
         return fallback or None
 
     def _init_transport(self) -> None:
+        self._fallback_client = _FallbackMrMemHttpClient(
+            self.url, self._hostname, timeout=self.timeout
+        )
         try:
             from mr_mem.client import MrMemClient  # type: ignore[import-not-found]
         except Exception:
-            self._fallback_client = _FallbackMrMemHttpClient(
-                self.url, self._hostname, timeout=self.timeout
-            )
             return
         sdk = MrMemClient(
             self.url,
@@ -311,7 +334,83 @@ class MrMemExportSource:
             token=resolved_token,
         )
 
+    def _query_truespan(
+        self, period_start: str, period_end: str, domains: Any
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        assert self._fallback_client is not None
+        token = self._resolve_token()
+        try:
+            tl_resp = self._fallback_client.post_json(
+                "/v1/memory/export_timeline",
+                {
+                    "user_id": self.user_id,
+                    "start_ts": f"{period_start}T00:00:00Z",
+                    "end_ts": f"{period_end}T23:59:59Z",
+                    "include_spans": False,
+                    "include_stretches": False,
+                    "include_project_tree": False,
+                    "max_blocks": min(2000, max(1, self.max_items + 1)),
+                },
+                token=token,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return [], [f"MR-Mem export service unavailable: {exc}"]
+        if not isinstance(tl_resp, dict) or not isinstance(tl_resp.get("blocks"), list):
+            return [], ["MR-Mem export service unavailable: malformed timeline response"]
+
+        records, warnings, covered_spans = _collect_truespan_blocks(
+            tl_resp["blocks"], period_start, period_end, domains
+        )
+        self._append_truespan_warm_turns(
+            records, warnings, covered_spans, period_start, period_end, domains, token
+        )
+        records.sort(key=lambda x: (x["occurred_at"], x["source_ref"]))
+        if len(records) > self.max_items:
+            records = records[: self.max_items]
+            warnings.append(f"MR-Mem evidence capped at {self.max_items}; use a narrower period")
+        return records, warnings
+
+    def _append_truespan_warm_turns(
+        self,
+        records: list[dict[str, Any]],
+        warnings: list[str],
+        covered_spans: set[str],
+        period_start: str,
+        period_end: str,
+        domains: Any,
+        token: str | None,
+    ) -> None:
+        assert self._fallback_client is not None
+        try:
+            ss_resp = self._fallback_client.post_json(
+                "/v1/memory/session_search",
+                {
+                    "user_id": self.user_id,
+                    "time_from": period_start,
+                    "time_to": period_end,
+                    "roles": ["user"],
+                    "context_turns": 0,
+                    "limit": min(100, max(1, self.max_items + 1)),
+                    "max_chars": 64000,
+                },
+                token=token,
+            )
+        except _HttpStatusError as exc:
+            if exc.status_code in (403, 404):
+                return
+            warnings.append(f"MR-Mem warm span recall unavailable: {exc}")
+            return
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"MR-Mem warm span recall unavailable: {exc}")
+            return
+        _collect_truespan_turns(
+            ss_resp, records, warnings, covered_spans, period_start, period_end, domains
+        )
+
     def query(self, period_start, period_end, domains):
+        if self._injected_client is None and self._truespan_mode:
+            return self._query_truespan(period_start, period_end, domains)
+
         records: list[dict[str, Any]] = []
         warnings: list[str] = []
         offset = 0
@@ -326,6 +425,13 @@ class MrMemExportSource:
                     limit=_MAX_EXPORT_LIMIT,
                 )
             except Exception as exc:
+                if (
+                    offset == 0
+                    and self._injected_client is None
+                    and getattr(exc, "status_code", None) == 404
+                ):
+                    self._truespan_mode = True
+                    return self._query_truespan(period_start, period_end, domains)
                 return [], [f"MR-Mem export service unavailable: {exc}"]
 
             if not isinstance(resp, dict) or not isinstance(resp.get("data"), list):
@@ -410,6 +516,146 @@ class MrMemExportSource:
 
 # Backward-compatible class alias; local directory paths are still rejected with ValueError.
 MrMemAmlSource = MrMemExportSource
+
+
+def _match_truespan_domains(raw_facets: Any, domains: Any) -> list[str]:
+    if not isinstance(raw_facets, list):
+        return []
+    matched: list[str] = []
+    for raw in raw_facets:
+        if not isinstance(raw, str):
+            continue
+        tag = raw.strip().lower()
+        if tag.startswith(("facetide:", "domain:")):
+            tag = tag.split(":", 1)[1].strip()
+        if tag in domains and tag not in matched:
+            matched.append(tag)
+    return matched
+
+
+def _truespan_block_to_item(
+    blk: dict[str, Any], period_start: str, period_end: str, domains: Any
+) -> dict[str, Any] | None:
+    occ_raw = blk.get("occurred_at_hint") or blk.get("timestamp")
+    if not occ_raw:
+        return None
+    day = calendar_date(str(occ_raw))
+    if not (period_start <= day <= period_end):
+        return None
+    known_raw = blk.get("timestamp") or None
+    known_at = str(known_raw).strip() if isinstance(known_raw, str) and known_raw.strip() else None
+    if known_at:
+        calendar_date(known_at)
+    text = blk.get("text", "")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    retracted = bool(blk.get("updated_by") or blk.get("contradicted_by"))
+    return normalize_evidence(
+        {
+            "source_type": "mrmem",
+            "source_ref": str(blk["global_id"]),
+            "occurred_at": str(occ_raw),
+            "known_at": known_at,
+            "domain_ids": _match_truespan_domains(blk.get("facets"), domains),
+            "evidence_kind": "inference",
+            "resolution_status": "retracted" if retracted else "active",
+            "change": None,
+            "summary": text[:500],
+        },
+        domains,
+    )
+
+
+def _collect_truespan_blocks(
+    blocks: list[Any], period_start: str, period_end: str, domains: Any
+) -> tuple[list[dict[str, Any]], list[str], set[str]]:
+    records: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    covered_spans: set[str] = set()
+    for idx, blk in enumerate(blocks):
+        try:
+            if not isinstance(blk, dict):
+                raise ValueError("timeline block entry must be an object")
+            for sid in blk.get("spans") or ():
+                if isinstance(sid, str) and sid:
+                    covered_spans.add(sid)
+            item = _truespan_block_to_item(blk, period_start, period_end, domains)
+            if item is not None:
+                records.append(item)
+        except (ValueError, KeyError, TypeError) as exc:
+            if len(warnings) < 30:
+                warnings.append(f"MR-Mem block {idx + 1}: {exc}")
+    return records, warnings, covered_spans
+
+
+def _truespan_turn_to_item(
+    turn: dict[str, Any],
+    covered_spans: set[str],
+    period_start: str,
+    period_end: str,
+    domains: Any,
+) -> dict[str, Any] | None:
+    if str(turn.get("role") or "").lower() != "user":
+        return None
+    sids = [str(s) for s in (turn.get("span_ids") or ()) if isinstance(s, str) and s]
+    if sids and all(sid in covered_spans for sid in sids):
+        return None
+    ts = str(turn.get("timestamp") or "").strip()
+    if not ts:
+        return None
+    day = calendar_date(ts)
+    if not (period_start <= day <= period_end):
+        return None
+    text = str(turn.get("text") or "").strip()
+    if not text:
+        return None
+    ref_id = str(turn.get("msg_id") or (sids[0] if sids else "")).strip()
+    if not ref_id:
+        return None
+    return normalize_evidence(
+        {
+            "source_type": "mrmem",
+            "source_ref": f"span:{ref_id}",
+            "occurred_at": ts,
+            "known_at": ts,
+            "domain_ids": [],
+            "evidence_kind": "user_statement",
+            "resolution_status": "active",
+            "change": None,
+            "summary": text[:500],
+        },
+        domains,
+    )
+
+
+def _collect_truespan_turns(
+    ss_resp: Any,
+    records: list[dict[str, Any]],
+    warnings: list[str],
+    covered_spans: set[str],
+    period_start: str,
+    period_end: str,
+    domains: Any,
+) -> None:
+    if not isinstance(ss_resp, dict) or not isinstance(ss_resp.get("windows"), list):
+        return
+    seen_refs = {r["source_ref"] for r in records}
+    for win in ss_resp["windows"]:
+        if not isinstance(win, dict):
+            continue
+        for turn in win.get("turns") or ():
+            try:
+                if not isinstance(turn, dict):
+                    continue
+                item = _truespan_turn_to_item(
+                    turn, covered_spans, period_start, period_end, domains
+                )
+                if item is not None and item["source_ref"] not in seen_refs:
+                    seen_refs.add(item["source_ref"])
+                    records.append(item)
+            except (ValueError, KeyError, TypeError) as exc:
+                if len(warnings) < 30:
+                    warnings.append(f"MR-Mem turn: {exc}")
 
 
 def _nutrition_response_text(response: Any) -> str:

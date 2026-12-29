@@ -524,6 +524,140 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(len(rec["calls"]), 1)
         self.assertTrue(any("Nutrition MCP report unavailable" in w for w in warnings))
 
+    def test_truespan_v41_export_timeline_and_warm_session_fallback_on_404(self):
+        srv = _StubTrueSpanServer(expected_token="ts-secret")
+        self.addCleanup(srv.close)
+
+        src = MrMemExportSource(srv.url, "alice", token="ts-secret")
+        items, warnings = src.query(
+            "2026-10-01", "2026-10-31", frozenset({"health", "leisure"})
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual([x["source_ref"] for x in items], ["N1", "N2", "span:M3"])
+        by_ref = {x["source_ref"]: x for x in items}
+        # N1 was superseded via updated_by -> retracted; N2 active with facets
+        self.assertEqual(by_ref["N1"]["resolution_status"], "retracted")
+        self.assertEqual(by_ref["N2"]["resolution_status"], "active")
+        self.assertEqual(by_ref["N2"]["domain_ids"], ["health", "leisure"])
+        self.assertEqual(by_ref["N2"]["evidence_kind"], "inference")
+        # M1/M2 were covered by N1/N2 spans (not duplicated); M3 is warm uncompiled user turn
+        self.assertEqual(by_ref["span:M3"]["evidence_kind"], "user_statement")
+        self.assertEqual(by_ref["span:M3"]["resolution_status"], "active")
+        # First query probed /v1/export/memories (404) then switched to TrueSpan routes
+        self.assertEqual(
+            srv.paths,
+            ["/v1/export/memories", "/v1/memory/export_timeline", "/v1/memory/session_search"],
+        )
+        # Second query uses cached _truespan_mode without re-hitting /v1/export/memories
+        srv.paths.clear()
+        items_2, warnings_2 = src.query(
+            "2026-10-01", "2026-10-31", frozenset({"health", "leisure"})
+        )
+        self.assertEqual(warnings_2, [])
+        self.assertEqual(len(items_2), 3)
+        self.assertEqual(
+            srv.paths,
+            ["/v1/memory/export_timeline", "/v1/memory/session_search"],
+        )
+
+
+class _StubTrueSpanServer:
+    """Stub for MR-Mem @ 3ace544 TrueSpan HTTP server (404 on retired /v1/export/memories)."""
+
+    def __init__(self, *, expected_token: str = "ts-secret") -> None:
+        self.expected_token = expected_token
+        self.paths: list[str] = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send(self, code: int, payload: dict[str, Any]) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length) if length else b"{}"
+                parent.paths.append(self.path)
+                if self.headers.get("Authorization") != f"Bearer {parent.expected_token}":
+                    return self._send(401, {"error": "unauthorized"})
+                if self.path == "/v1/export/memories":
+                    return self._send(404, {"error": "not found"})
+                if self.path == "/v1/memory/export_timeline":
+                    return self._send(
+                        200,
+                        {
+                            "engine_mode": "truespan_v41",
+                            "user_id": "alice",
+                            "blocks": [
+                                {
+                                    "global_id": "N1",
+                                    "text": "Earlier irregular sleep pattern",
+                                    "timestamp": "2026-10-05T08:00:00Z",
+                                    "occurred_at_hint": "2026-10-05",
+                                    "facets": ["health"],
+                                    "spans": ["M1.1"],
+                                    "updated_by": ["N2"],
+                                    "contradicted_by": [],
+                                },
+                                {
+                                    "global_id": "N2",
+                                    "text": "Consistent 11:30pm sleep and afternoon walk",
+                                    "timestamp": "2026-10-12T08:00:00Z",
+                                    "occurred_at_hint": "2026-10-12",
+                                    "facets": ["facetide:health", "domain:leisure"],
+                                    "spans": ["M2.1"],
+                                    "updated_by": [],
+                                    "contradicted_by": [],
+                                },
+                            ],
+                        },
+                    )
+                if self.path == "/v1/memory/session_search":
+                    return self._send(
+                        200,
+                        {
+                            "engine_mode": "truespan_v41",
+                            "windows": [
+                                {
+                                    "session_id": "s1",
+                                    "turns": [
+                                        {
+                                            "msg_id": "M2",
+                                            "role": "user",
+                                            "timestamp": "2026-10-12T08:00:00Z",
+                                            "text": "Already compiled into N2",
+                                            "span_ids": ["M2.1"],
+                                        },
+                                        {
+                                            "msg_id": "M3",
+                                            "role": "user",
+                                            "timestamp": "2026-10-18T09:30:00Z",
+                                            "text": "Uncompiled warm dialogue about weekend rest",
+                                            "span_ids": ["M3.1"],
+                                        },
+                                    ],
+                                }
+                            ],
+                        },
+                    )
+                return self._send(404, {"error": "not found"})
+
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._srv.server_port}"
+        self._th = threading.Thread(target=self._srv.serve_forever, daemon=True)
+        self._th.start()
+
+    def close(self) -> None:
+        self._srv.shutdown()
+        self._srv.server_close()
+
 
 def _mcp_result(
     payload: dict[str, Any] | None = None,
