@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "mcp>=1.28,<2",
+    "mcp>=1.28,<3",
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
